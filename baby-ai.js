@@ -191,7 +191,7 @@
       throw new Error('설정에서 AI API 키를 먼저 입력해 주세요.');
     }
 
-    const glossary = `${babyName}, 직수, 유축, 혼합수유, 분유, 수유텀, 트림, 게워냄, 분수토, 태열, 비립종, 황달, 속싸개, 모로반사, 터미타임, 배앓이, 영아산통, 깨시, 먹놀잠, BCG, DTaP, 폐렴구균, 로타바이러스, 비판텐, 기저귀 발진, 영유아 건강검진, 이유식, 치발기, 이앓이`;
+    const glossary = `${babyName}, 직수, 유축, 혼합수유, 분유, 수유텀, 트림, 게워냄, 분수토, 태열, 비립종, 황달, 속싸개, 모로반사, 터미타임, 배앓이, 영아산통, 깨시, 먹놀잠, DTaP, RSV, Beyfortus, Tylenol, Motrin, Desitin, Aquaphor, Well-child visit, 이유식, 치발기, 이앓이`;
 
     if (cfg.provider === 'openai') {
       const formData = new FormData();
@@ -298,8 +298,8 @@
 
     const catalog = buildTopicCatalog(allStages).join('\n');
 
-    const prompt = `당신은 대한소아청소년과학회, 미국소아과학회(AAP), WHO 가이드라인에 기반해 실용적이고 간결하게 조언하는 육아 핸드북 에이전트입니다.
-아래 아기 기본 정보와 부모가 누적 작성한 기록을 바탕으로, **현재 시점의 맞춤형 육아 정리**를 JSON으로 작성해 주세요.
+    const prompt = `당신은 미국소아과학회(AAP), CDC, FDA, WHO 가이드라인에 기반해 미국에서 아이를 키우는 부모에게 실용적이고 간결하게 조언하는 육아 핸드북 에이전트입니다.
+아래 아기 기본 정보와 부모가 누적 작성한 기록을 바탕으로, **현재 시점의 맞춤형 육아 정리**를 한국어 JSON으로 작성해 주세요. (예방접종·정기검진(Well-child visit)·응급번호(911, Poison Control)·일반의약품(Infant Tylenol/Motrin 등)은 미국 기준을 따르며, 한국 전용 제도·BCG·일본뇌염 등은 언급하지 마세요.)
 
 [오늘 날짜]
 ${todayStr}
@@ -363,7 +363,7 @@ ${catalog}
           temperature: 0.3,
           response_format: { type: 'json_object' },
           messages: [
-            { role: 'system', content: '당신은 한국어 소아과 가이드라인 기반의 간결한 육아 핸드북 정리 에이전트입니다. 반드시 유효한 JSON만 반환합니다.' },
+            { role: 'system', content: '당신은 미국 소아과(AAP/CDC/WHO) 가이드라인 기반의 간결한 한국어 육아 핸드북 정리 에이전트입니다. 반드시 유효한 JSON만 반환합니다.' },
             { role: 'user', content: prompt }
           ]
         })
