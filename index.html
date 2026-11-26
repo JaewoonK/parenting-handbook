@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta property="og:title" content="육아 핸드북 · 0–12개월" />
+  <meta property="og:description" content="신생아부터 돌까지 당연할 줄 알았던 오해와 핵심 실전 요약" />
+  <title>육아 핸드북 · 0–12개월 미리 공부하는 실전 요약</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" />
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.min.css"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile Top Bar -->
+    <header class="mobile-bar">
+      <button id="menu-toggle" class="icon-btn" type="button" aria-label="목차 열기">
+        목차
+      </button>
+      <div class="mobile-bar-title">
+        <span id="mobile-stage-label" class="mobile-stage">0–1개월</span>
+        <span id="mobile-topic-label" class="mobile-topic">육아 핸드북</span>
+      </div>
+      <button id="mobile-search-btn" class="icon-btn" type="button" aria-label="검색">
+        검색
+      </button>
+    </header>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <!-- Left Navigation Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="시기별 목차">
+      <div class="sidebar-header">
+        <a href="#0-1m/temperature" class="brand">
+          <span class="brand-title">육아 핸드북</span>
+          <span class="brand-sub">0–12개월 · 미리 공부하는 실전 요약</span>
+        </a>
+        <button id="menu-close" class="icon-btn mobile-only" type="button" aria-label="닫기">
+          닫기
+        </button>
+      </div>
+
+      <div class="search-box">
+        <input
+          id="search-input"
+          type="search"
+          placeholder="키워드 검색 (예: 과열, 수면교육, 꿀)"
+          autocomplete="off"
+          aria-label="키워드 검색"
+        />
+        <span class="search-kbd" aria-hidden="true">/</span>
+      </div>
+
+      <!-- Search Results Panel (shown only when query is non-empty) -->
+      <div id="search-results" class="search-results" hidden></div>
+
+      <!-- Normal Stage + Topic Navigation -->
+      <nav id="nav-container" class="nav-container">
+        <button id="joy-nav-btn" type="button" class="joy-nav-btn">
+          <span id="joy-nav-title" class="joy-nav-title">우리 아기 맞춤</span>
+          <span id="joy-nav-sub" class="joy-nav-sub">잠김 🔒</span>
+        </button>
+
+        <div class="nav-section-label">시기 선택</div>
+        <div id="stage-list" class="stage-list" role="tablist" aria-label="아이 시기"></div>
+
+        <div class="nav-divider"></div>
+
+        <div class="nav-section-row">
+          <span id="active-stage-heading" class="nav-section-label">주제</span>
+          <span id="stage-progress" class="stage-progress"></span>
+        </div>
+        <ul id="topic-list" class="topic-list"></ul>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span class="kbd-hint">단축키: <kbd>/</kbd> 검색 · <kbd>←</kbd><kbd>→</kbd> 이전/다음</span>
+      </div>
+    </aside>
+
+    <!-- Main Focused Reading Pane -->
+    <main id="main-content" class="main-content" tabindex="-1">
+      <article id="topic-article" class="article"></article>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Data Modules (works directly via file:// without a server) -->
+  <script src="data/stage-0-1m.js"></script>
+  <script src="data/stage-1-3m.js"></script>
+  <script src="data/stage-4-6m.js"></script>
+  <script src="data/stage-7-12m.js"></script>
+  <script src="data/stage-ref.js"></script>
+  <script src="baby-crypto.js?v=8"></script>
+  <script src="baby-sync.js?v=8"></script>
+  <script src="baby-ai.js?v=8"></script>
+  <script src="baby-ui.js?v=8"></script>
+  <script src="app.js?v=8"></script>
+</body>
+</html>

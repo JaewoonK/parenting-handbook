@@ -1,0 +1,1157 @@
+(function () {
+  'use strict';
+
+  const els = {};
+  let joyState = {
+    unlocked: false,
+    loading: false,
+    remoteExists: null,
+    data: null, // decrypted Joy object
+    config: window.JoySync.loadDeviceConfig(),
+    lockedMode: 'unlock', // 'unlock' | 'setup' | 'pair'
+    showSettings: false,
+    notesQuery: '',
+    notesLimit: 5,
+    editingNoteId: null,
+    draftText: '',
+    draftSource: 'text',
+    recording: false,
+    recordingSec: 0,
+    recorderHandle: null,
+    transcribing: false,
+    synthesizing: false,
+    saving: false,
+    availableModels: [],
+    statusError: ''
+  };
+
+  let hooks = {
+    onStateChange: () => {},
+    onJumpTopic: () => {},
+    showToast: () => {},
+    copyText: () => {}
+  };
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatDuration(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  function formatDateTime(isoStr) {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return isoStr;
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${mm}/${dd} ${hh}:${min}`;
+  }
+
+  function findTopicTitle(topicKey) {
+    if (!topicKey || !topicKey.includes('/')) return null;
+    const [stageId, topicId] = topicKey.split('/');
+    const stages = window.PARENTING_STAGES || [];
+    const stage = stages.find((s) => s.id === stageId);
+    if (!stage) return null;
+    const topic = stage.topics.find((t) => t.id === topicId);
+    if (!topic) return null;
+    return { stageId, topicId, label: `${stage.shortLabel} · ${topic.title}` };
+  }
+
+  function getBabyName() {
+    return (joyState.data && joyState.data.baby && joyState.data.baby.name) || '우리 아기';
+  }
+
+  function getSidebarBadge() {
+    if (!joyState.unlocked || !joyState.data) {
+      return { title: '우리 아기 맞춤', sub: '잠김 🔒', unlocked: false };
+    }
+    const name = getBabyName();
+    const age = window.JoyAI.calcBabyAge(joyState.data.baby && joyState.data.baby.birthDate);
+    return {
+      title: `${name} 맞춤`,
+      sub: age ? (age.days >= 0 ? `D+${age.days}` : `D${age.days}`) : '열림',
+      unlocked: true
+    };
+  }
+
+  function getTopicNote(stageId, topicId) {
+    if (!joyState.unlocked || !joyState.data || !joyState.data.synthesis) return null;
+    const map = joyState.data.synthesis.topicNotes;
+    if (!map || typeof map !== 'object') return null;
+    const key = `${stageId}/${topicId}`;
+    return map[key] || null;
+  }
+
+  function needsSynthesisUpdate() {
+    if (!joyState.data) return null;
+    const notes = joyState.data.notes || [];
+    const syn = joyState.data.synthesis;
+    if (!syn) {
+      return notes.length > 0
+        ? `기록 ${notes.length}건이 있습니다. 첫 맞춤 정리를 만들어 보세요.`
+        : '아기 월령에 맞춰 첫 맞춤 가이드를 생성해 보세요.';
+    }
+    const synTs = new Date(syn.generatedAt || 0).getTime();
+    const changedNotes = notes.filter((n) => new Date(n.updatedAt || n.createdAt || 0).getTime() > synTs);
+    if (changedNotes.length > 0) {
+      return `마지막 정리 이후 새·수정 기록 ${changedNotes.length}건이 있습니다.`;
+    }
+    const daysSince = Math.floor((Date.now() - synTs) / 86400000);
+    if (daysSince >= 7) {
+      return `마지막 정리 후 ${daysSince}일이 지났습니다. 이번 주 맞춤 내용을 업데이트할 시기입니다.`;
+    }
+    return null;
+  }
+
+  async function init(options) {
+    hooks = { ...hooks, ...(options || {}) };
+    joyState.config = window.JoySync.loadDeviceConfig();
+
+    // Try silent auto-unlock if passphrase is saved on this device
+    try {
+      const remote = await window.JoySync.fetchRemoteEncrypted(joyState.config);
+      joyState.remoteExists = remote.exists;
+      if (!remote.exists) {
+        joyState.lockedMode = 'setup';
+      }
+      if (remote.exists && joyState.config.passphrase) {
+        const decrypted = await window.JoyCrypto.decryptJson(remote.payload, joyState.config.passphrase);
+        joyState.data = decrypted;
+        joyState.unlocked = true;
+        if (remote.remoteWarning) {
+          joyState.statusError = remote.remoteWarning;
+        }
+        hooks.onStateChange();
+      }
+    } catch {
+      // Wait for manual unlock
+    }
+  }
+
+  async function unlockWithPassphrase(passphrase, optionalToken, optionalRepo) {
+    joyState.statusError = '';
+    joyState.loading = true;
+    rerenderIfActive();
+    try {
+      let cfgChanged = false;
+      if (optionalToken && optionalToken.trim()) {
+        joyState.config.githubToken = optionalToken.trim();
+        cfgChanged = true;
+      }
+      if (optionalRepo && optionalRepo.trim()) {
+        joyState.config.githubRepo = optionalRepo.trim();
+        cfgChanged = true;
+      }
+      if (cfgChanged) {
+        window.JoySync.saveDeviceConfig(joyState.config);
+      }
+      const remote = await window.JoySync.fetchRemoteEncrypted(joyState.config);
+      joyState.remoteExists = remote.exists;
+      if (!remote.exists || !remote.payload) {
+        throw new Error(
+          '저장된 데이터를 찾지 못했습니다. 비공개 저장소와 GitHub 토큰을 함께 입력하시거나, 처음이라면 "처음 시작하기"를 선택해 주세요.'
+        );
+      }
+      const decrypted = await window.JoyCrypto.decryptJson(remote.payload, passphrase);
+      joyState.config.passphrase = passphrase;
+      window.JoySync.saveDeviceConfig(joyState.config);
+      joyState.data = decrypted;
+      joyState.unlocked = true;
+      joyState.loading = false;
+      if (remote.remoteWarning) {
+        joyState.statusError = remote.remoteWarning;
+      }
+      hooks.onStateChange();
+      rerenderIfActive();
+      hooks.showToast('맞춤 공간을 열었습니다');
+    } catch (err) {
+      joyState.loading = false;
+      joyState.statusError = err.message || '잠금 해제에 실패했습니다.';
+      rerenderIfActive();
+    }
+  }
+
+  async function refreshFromRemote() {
+    if (!joyState.unlocked || !joyState.config.passphrase) return;
+    joyState.statusError = '';
+    joyState.loading = true;
+    rerenderIfActive();
+    try {
+      const remote = await window.JoySync.fetchRemoteEncrypted(joyState.config);
+      if (remote.exists && remote.payload) {
+        const decrypted = await window.JoyCrypto.decryptJson(remote.payload, joyState.config.passphrase);
+        joyState.data = window.JoySync.mergeJoyData(joyState.data, decrypted);
+        hooks.showToast('최신 기록을 불러왔습니다');
+      } else {
+        hooks.showToast('원격 저장소에 아직 파일이 없습니다');
+      }
+    } catch (err) {
+      joyState.statusError = err.message || '새로고침 실패';
+    } finally {
+      joyState.loading = false;
+      hooks.onStateChange();
+      rerenderIfActive();
+    }
+  }
+
+  async function persistData(toastMsg) {
+    joyState.saving = true;
+    joyState.statusError = '';
+    rerenderIfActive();
+    try {
+      const result = await window.JoySync.pushEncryptedToGithub(
+        joyState.data,
+        joyState.config.passphrase,
+        joyState.config
+      );
+      joyState.data = result.data;
+      joyState.remoteExists = true;
+      hooks.onStateChange();
+      if (toastMsg) {
+        hooks.showToast(result.synced ? `${toastMsg} (암호화 동기화 완료)` : `${toastMsg} (이 기기에 저장됨)`);
+      }
+    } catch (err) {
+      joyState.statusError = err.message || '저장 중 오류가 발생했습니다.';
+    } finally {
+      joyState.saving = false;
+      rerenderIfActive();
+    }
+  }
+
+  async function runSynthesis() {
+    if (!joyState.unlocked || !joyState.data) return;
+    if (!joyState.config.apiKey) {
+      joyState.showSettings = true;
+      joyState.statusError = '맞춤 정리를 실행하려면 설정에서 AI API 키를 먼저 입력해 주세요.';
+      rerenderIfActive();
+      return;
+    }
+
+    joyState.synthesizing = true;
+    joyState.statusError = '';
+    rerenderIfActive();
+
+    try {
+      const { synthesis, usage } = await window.JoyAI.synthesizeJoyGuide(
+        joyState.data,
+        window.PARENTING_STAGES || [],
+        joyState.config
+      );
+      joyState.data.synthesis = synthesis;
+      await persistData();
+      const tokenNote = usage ? ` (토큰 ${usage.inputTokens + usage.outputTokens})` : '';
+      hooks.showToast(`맞춤 정리를 업데이트했습니다${tokenNote}`);
+    } catch (err) {
+      joyState.statusError = err.message || '맞춤 정리 생성에 실패했습니다.';
+    } finally {
+      joyState.synthesizing = false;
+      hooks.onStateChange();
+      rerenderIfActive();
+    }
+  }
+
+  async function toggleVoiceRecording() {
+    if (!joyState.config.apiKey) {
+      joyState.showSettings = true;
+      joyState.statusError = '음성 받아쓰기를 사용하려면 설정에서 AI API 키를 먼저 입력해 주세요.';
+      rerenderIfActive();
+      return;
+    }
+
+    if (joyState.recording && joyState.recorderHandle) {
+      // Stop and transcribe
+      const handle = joyState.recorderHandle;
+      joyState.recording = false;
+      joyState.recorderHandle = null;
+      joyState.transcribing = true;
+      joyState.statusError = '';
+      rerenderIfActive();
+
+      try {
+        const { blob, mimeType } = await handle.stop();
+        if (!blob || blob.size < 200) {
+          throw new Error('녹음된 음성이 너무 짧습니다.');
+        }
+        const babyName = getBabyName();
+        const { text } = await window.JoyAI.transcribeAudio(blob, mimeType, joyState.config, babyName);
+        joyState.draftText = joyState.draftText ? `${joyState.draftText}\n${text}` : text;
+        joyState.draftSource = 'voice';
+        hooks.showToast('음성을 텍스트로 변환했습니다. 확인 후 저장해 주세요.');
+      } catch (err) {
+        joyState.statusError = err.message || '음성 변환에 실패했습니다.';
+      } finally {
+        joyState.transcribing = false;
+        rerenderIfActive();
+      }
+      return;
+    }
+
+    // Start recording
+    joyState.statusError = '';
+    try {
+      joyState.recordingSec = 0;
+      joyState.recorderHandle = await window.JoyAI.startRecording(
+        (sec) => {
+          joyState.recordingSec = sec;
+          const timerEl = document.getElementById('joy-rec-timer');
+          if (timerEl) timerEl.textContent = formatDuration(sec);
+        },
+        () => {
+          if (joyState.recording) toggleVoiceRecording();
+        }
+      );
+      joyState.recording = true;
+      rerenderIfActive();
+    } catch (err) {
+      joyState.statusError = err.message || '마이크 접근 권한을 확인해 주세요.';
+      rerenderIfActive();
+    }
+  }
+
+  function cancelVoiceRecording() {
+    if (joyState.recorderHandle) {
+      joyState.recorderHandle.cancel();
+      joyState.recorderHandle = null;
+    }
+    joyState.recording = false;
+    joyState.recordingSec = 0;
+    rerenderIfActive();
+  }
+
+  function renderLockedHtml() {
+    const mode = joyState.lockedMode;
+    const cfg = joyState.config;
+
+    return `
+      <div class="article-meta-bar">
+        <div class="breadcrumb">우리 아기 맞춤 공간 · 비공개 암호화</div>
+      </div>
+
+      <h1 class="article-title">우리 아기 맞춤 핸드북</h1>
+      <div class="tldr-box">
+        <span class="tldr-label">보호</span>생년월일·체중·관찰 메모는 가족 비밀번호로 암호화되어 별도 비공개 저장소에만 보관됩니다.
+      </div>
+
+      <div class="filter-row" role="tablist">
+        <button type="button" class="filter-pill ${mode === 'unlock' ? 'active' : ''}" data-joy-mode="unlock">비밀번호로 열기</button>
+        <button type="button" class="filter-pill ${mode === 'setup' ? 'active' : ''}" data-joy-mode="setup">처음 시작하기</button>
+        <button type="button" class="filter-pill ${mode === 'pair' ? 'active' : ''}" data-joy-mode="pair">가족 기기 연결</button>
+      </div>
+
+      ${joyState.statusError ? `<div class="joy-error">${escapeHtml(joyState.statusError)}</div>` : ''}
+
+      ${mode === 'unlock' ? `
+        <form id="joy-unlock-form" class="joy-card">
+          <div class="joy-field">
+            <label for="joy-unlock-pw">가족 비밀번호</label>
+            <input id="joy-unlock-pw" type="password" autocomplete="current-password" placeholder="가족이 정한 비밀번호 입력" required />
+          </div>
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="joy-unlock-repo">비공개 저장소 (선택 · 새 기기일 때)</label>
+              <input id="joy-unlock-repo" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(cfg.githubRepo)}" placeholder="owner/private-repo" />
+            </div>
+            <div class="joy-field">
+              <label for="joy-unlock-token">GitHub 토큰 (선택 · 교체 시 입력)</label>
+              <input id="joy-unlock-token" type="text" autocomplete="off" spellcheck="false" value="" placeholder="github_pat_... (저장돼 있으면 비워두세요)" />
+            </div>
+          </div>
+          <div class="joy-form-actions">
+            <button type="submit" class="joy-primary-btn" ${joyState.loading ? 'disabled' : ''}>
+              ${joyState.loading ? '여는 중…' : '열기'}
+            </button>
+          </div>
+          <p class="joy-hint">이미 저장된 기록을 불러올 때는 여기서 여시면 됩니다. 배우자 기기는 <strong>가족 기기 연결</strong>을 사용하세요.</p>
+        </form>
+      ` : ''}
+
+      ${mode === 'setup' ? `
+        <form id="joy-setup-form" class="joy-card">
+          <h2 class="guide-subheading">1. 아기 기본 정보</h2>
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="setup-name">아기 이름(태명)</label>
+              <input id="setup-name" type="text" placeholder="예: 아기 이름" required />
+            </div>
+            <div class="joy-field">
+              <label for="setup-birth">생년월일</label>
+              <input id="setup-birth" type="date" required />
+            </div>
+          </div>
+          <div class="joy-field">
+            <label for="setup-feeding">수유 방식</label>
+            <input id="setup-feeding" type="text" placeholder="예: 혼합수유 (직수 + 분유 보충), 완모, 완분" />
+          </div>
+          <div class="joy-field">
+            <label for="setup-basics">기본 메모 (출생 체중·특이사항 등)</label>
+            <textarea id="setup-basics" rows="2" placeholder="예: 출생 체중 3.2kg, 황달 정상, 비타민D 시작 예정"></textarea>
+          </div>
+
+          <div class="nav-divider"></div>
+          <h2 class="guide-subheading">2. 가족 비밀번호 (암호화 키)</h2>
+          <div class="joy-field">
+            <label for="setup-pw">가족 비밀번호 (10자 이상 권장 · 가족과 공유)</label>
+            <input id="setup-pw" type="password" autocomplete="new-password" minlength="4" placeholder="데이터를 암호화할 비밀번호" required />
+          </div>
+
+          <div class="nav-divider"></div>
+          <h2 class="guide-subheading">3. 음성 받아쓰기 · 맞춤 정리 AI (선택 · 나중에 설정 가능)</h2>
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="setup-provider">AI 제공자</label>
+              <select id="setup-provider">
+                <option value="gemini" ${cfg.provider === 'gemini' ? 'selected' : ''}>Google Gemini (추천 · 키 1개로 음성+정리)</option>
+                <option value="openai" ${cfg.provider === 'openai' ? 'selected' : ''}>OpenAI (gpt-transcribe + GPT)</option>
+              </select>
+            </div>
+            <div class="joy-field">
+              <label for="setup-apikey">API 키 (이 기기에만 저장)</label>
+              <input id="setup-apikey" type="password" autocomplete="new-password" value="${escapeHtml(cfg.apiKey)}" placeholder="AIza... 또는 sk-..." />
+            </div>
+          </div>
+
+          <div class="nav-divider"></div>
+          <h2 class="guide-subheading">4. 가족 기기 자동 동기화 (비공개 GitHub 저장소 · 선택)</h2>
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="setup-gh-repo">비공개 저장소 (owner/repo)</label>
+              <input id="setup-gh-repo" type="text" autocomplete="off" value="${escapeHtml(cfg.githubRepo)}" placeholder="owner/private-repo" />
+            </div>
+            <div class="joy-field">
+              <label for="setup-gh-token">GitHub Fine-grained PAT (Contents 쓰기 권한)</label>
+              <input id="setup-gh-token" type="password" autocomplete="new-password" value="${escapeHtml(cfg.githubToken)}" placeholder="github_pat_..." />
+            </div>
+          </div>
+
+          <div class="joy-form-actions">
+            <button type="submit" class="joy-primary-btn" ${joyState.saving ? 'disabled' : ''}>
+              ${joyState.saving ? '생성 중…' : '맞춤 공간 시작하기'}
+            </button>
+          </div>
+        </form>
+      ` : ''}
+
+      ${mode === 'pair' ? `
+        <form id="joy-pair-form" class="joy-card">
+          <p class="joy-hint" style="margin-top:0">먼저 설정한 기기의 <strong>설정 → 가족 기기 연결 코드 복사</strong>에서 받은 코드를 붙여넣으면, API 키와 동기화 설정이 한 번에 연결됩니다.</p>
+          <div class="joy-field">
+            <label for="pair-code">가족 기기 연결 코드</label>
+            <textarea id="pair-code" rows="3" placeholder="BABYCFG:..." required></textarea>
+          </div>
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="pair-pw">가족 비밀번호</label>
+              <input id="pair-pw" type="password" placeholder="가족 비밀번호 입력" required />
+            </div>
+            <div class="joy-field">
+              <label for="pair-author">이 기기 작성자 표시</label>
+              <select id="pair-author">
+                <option value="엄마">엄마</option>
+                <option value="아빠">아빠</option>
+              </select>
+            </div>
+          </div>
+          <div class="joy-form-actions">
+            <button type="submit" class="joy-primary-btn" ${joyState.loading ? 'disabled' : ''}>
+              ${joyState.loading ? '연결 중…' : '연결하고 열기'}
+            </button>
+          </div>
+        </form>
+      ` : ''}
+    `;
+  }
+
+  function renderSettingsPanel() {
+    const cfg = joyState.config;
+    const baby = joyState.data.baby || {};
+    return `
+      <section class="block joy-settings-panel">
+        <div class="joy-panel-head">
+          <h2 class="block-heading" style="margin:0;border:none;padding:0">설정 · 기기 연결 · 백업</h2>
+          <button type="button" id="joy-close-settings" class="action-btn">닫기</button>
+        </div>
+
+        <form id="joy-settings-form" class="joy-settings-body">
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="cfg-name">아기 이름</label>
+              <input id="cfg-name" type="text" value="${escapeHtml(baby.name || '')}" />
+            </div>
+            <div class="joy-field">
+              <label for="cfg-birth">생년월일</label>
+              <input id="cfg-birth" type="date" value="${escapeHtml(baby.birthDate || '')}" />
+            </div>
+          </div>
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="cfg-feeding">수유 방식</label>
+              <input id="cfg-feeding" type="text" value="${escapeHtml(baby.feedingType || '')}" placeholder="예: 혼합수유" />
+            </div>
+            <div class="joy-field">
+              <label for="cfg-author">이 기기 기본 작성자</label>
+              <select id="cfg-author">
+                <option value="아빠" ${cfg.author === '아빠' ? 'selected' : ''}>아빠</option>
+                <option value="엄마" ${cfg.author === '엄마' ? 'selected' : ''}>엄마</option>
+              </select>
+            </div>
+          </div>
+          <div class="joy-field">
+            <label for="cfg-basics">기본 메모 (출생 체중·알레르기 가족력 등)</label>
+            <textarea id="cfg-basics" rows="2">${escapeHtml(baby.basics || '')}</textarea>
+          </div>
+
+          <div class="nav-divider"></div>
+
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="cfg-provider">AI 제공자</label>
+              <select id="cfg-provider">
+                <option value="gemini" ${cfg.provider === 'gemini' ? 'selected' : ''}>Google Gemini (추천)</option>
+                <option value="openai" ${cfg.provider === 'openai' ? 'selected' : ''}>OpenAI</option>
+              </select>
+            </div>
+            <div class="joy-field">
+              <label for="cfg-apikey">AI API 키 (이 기기 localStorage 전용)</label>
+              <input id="cfg-apikey" type="password" autocomplete="new-password" value="${escapeHtml(cfg.apiKey)}" placeholder="AIza... 또는 sk-..." />
+            </div>
+          </div>
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="cfg-stt-model">음성 받아쓰기 모델</label>
+              <input id="cfg-stt-model" type="text" value="${escapeHtml(cfg.sttModel)}" placeholder="gemini-3.8-flash 또는 gpt-transcribe" />
+            </div>
+            <div class="joy-field">
+              <label for="cfg-agent-model">맞춤 정리 모델</label>
+              <input id="cfg-agent-model" type="text" value="${escapeHtml(cfg.agentModel)}" placeholder="gemini-3.8-flash 또는 gpt-4.1-mini" />
+            </div>
+          </div>
+          <div style="margin-bottom:10px">
+            <button type="button" id="joy-list-models" class="action-btn">내 API 키로 사용 가능한 모델 확인</button>
+            ${joyState.availableModels.length > 0 ? `
+              <div class="joy-model-chips">
+                ${joyState.availableModels.map((m) => `<code class="joy-chip">${escapeHtml(m)}</code>`).join('')}
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="nav-divider"></div>
+
+          <div class="joy-grid-2">
+            <div class="joy-field">
+              <label for="cfg-gh-token">GitHub 동기화 토큰 (Fine-grained PAT)</label>
+              <input id="cfg-gh-token" type="password" autocomplete="new-password" value="${escapeHtml(cfg.githubToken)}" placeholder="github_pat_..." />
+            </div>
+            <div class="joy-field">
+              <label for="cfg-gh-repo">비공개 저장소 (owner/repo)</label>
+              <input id="cfg-gh-repo" type="text" value="${escapeHtml(cfg.githubRepo)}" placeholder="owner/private-repo" />
+            </div>
+          </div>
+          <p class="joy-hint">GitHub Fine-grained tokens에서 별도 <strong>비공개 저장소 1개만</strong> 선택하고 <strong>Contents: Read and write</strong> 권한만 부여하세요.</p>
+
+          <div class="joy-form-actions">
+            <button type="submit" class="joy-primary-btn" ${joyState.saving ? 'disabled' : ''}>설정 저장</button>
+            <button type="button" id="joy-copy-pairing" class="action-btn">가족 기기 연결 코드 복사</button>
+            <button type="button" id="joy-export-backup" class="action-btn">원본 JSON 백업</button>
+          </div>
+        </form>
+      </section>
+    `;
+  }
+
+  function renderUnlockedHtml() {
+    const data = joyState.data;
+    const baby = data.baby || { name: '우리 아기' };
+    const babyName = baby.name || '우리 아기';
+    const age = window.JoyAI.calcBabyAge(baby.birthDate);
+    const syn = data.synthesis;
+    const updatePrompt = needsSynthesisUpdate();
+    const allNotes = Array.isArray(data.notes) ? data.notes : [];
+
+    const q = joyState.notesQuery.trim().toLowerCase();
+    const filteredNotes = q
+      ? allNotes.filter((n) => (n.text || '').toLowerCase().includes(q) || (n.author || '').toLowerCase().includes(q))
+      : allNotes;
+    const visibleNotes = filteredNotes.slice(0, joyState.notesLimit);
+    const remainingCount = Math.max(0, filteredNotes.length - visibleNotes.length);
+
+    return `
+      <div class="article-meta-bar">
+        <div class="breadcrumb">
+          ${escapeHtml(babyName)} 맞춤 핸드북${age ? ` · ${escapeHtml(age.label)}` : ''}
+          ${joyState.config.githubToken && joyState.config.githubRepo ? '' : ' · (로컬 모드)'}
+        </div>
+        <div class="article-actions">
+          <button type="button" id="joy-run-synthesis" class="action-btn is-active" ${joyState.synthesizing ? 'disabled' : ''}>
+            ${joyState.synthesizing ? '정리 중…' : '맞춤 정리 업데이트'}
+          </button>
+          <button type="button" id="joy-refresh" class="action-btn" ${joyState.loading ? 'disabled' : ''}>새로고침</button>
+          <button type="button" id="joy-toggle-settings" class="action-btn ${joyState.showSettings ? 'is-active' : ''}">설정</button>
+          <button type="button" id="joy-lock" class="action-btn">잠금</button>
+        </div>
+      </div>
+
+      <h1 class="article-title">${escapeHtml(babyName)}${age ? ` · ${escapeHtml(age.label)}` : ''}</h1>
+
+      ${joyState.statusError ? `<div class="joy-error">${escapeHtml(joyState.statusError)}</div>` : ''}
+
+      ${joyState.showSettings ? renderSettingsPanel() : ''}
+
+      ${updatePrompt && !joyState.synthesizing ? `
+        <div class="joy-banner">
+          <span>${escapeHtml(updatePrompt)}</span>
+          <button type="button" id="joy-banner-sync" class="joy-banner-btn">지금 업데이트</button>
+        </div>
+      ` : ''}
+
+      <!-- Block 1: Voice + Text Quick Note Composer -->
+      <section class="block">
+        <h2 class="block-heading">빠른 기록 남기기 (음성 · 텍스트)</h2>
+        <div class="joy-card">
+          <div class="joy-composer-top">
+            <button
+              type="button"
+              id="joy-voice-btn"
+              class="joy-voice-btn ${joyState.recording ? 'is-recording' : ''}"
+              ${joyState.transcribing ? 'disabled' : ''}
+            >
+              ${joyState.recording
+                ? `■ 녹음 종료 (<span id="joy-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
+                : joyState.transcribing
+                  ? '음성 받아쓰는 중…'
+                  : '● 말해서 받아쓰기'}
+            </button>
+            ${joyState.recording ? `<button type="button" id="joy-voice-cancel" class="action-btn">취소</button>` : ''}
+
+            <div class="joy-author-switch" role="group" aria-label="작성자">
+              <button type="button" class="joy-pill-sm ${joyState.config.author === '아빠' ? 'active' : ''}" data-set-author="아빠">아빠</button>
+              <button type="button" class="joy-pill-sm ${joyState.config.author === '엄마' ? 'active' : ''}" data-set-author="엄마">엄마</button>
+            </div>
+          </div>
+
+          <textarea
+            id="joy-draft-input"
+            class="joy-textarea"
+            rows="3"
+            placeholder="말로 받아쓰거나 한두 줄로 편하게 적으세요. (예: 오늘 체중 3.8kg. 밤 9시 수유 후 트림 안 돼서 게워냄. 38도 목욕 엄청 좋아함)"
+          >${escapeHtml(joyState.draftText)}</textarea>
+
+          <div class="joy-composer-bottom">
+            <span class="joy-hint" style="margin:0">기록은 자동 삭제되지 않고 영구 누적됩니다.</span>
+            <button type="button" id="joy-save-note" class="joy-primary-btn" ${joyState.saving || joyState.transcribing ? 'disabled' : ''}>
+              ${joyState.saving ? '저장 중…' : '기록 저장'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Block 2: Upcoming Changes & Schedule (Highest Priority) -->
+      ${syn ? `
+        ${syn.upcoming && syn.upcoming.length > 0 ? `
+          <section class="block">
+            <h2 class="block-heading">곧 다가올 변화 · 미리 볼 일정</h2>
+            <div class="myth-list">
+              ${syn.upcoming.map((item) => {
+                const ref = findTopicTitle(item.relatedTopic);
+                return `
+                  <div class="preview-box">
+                    <div class="preview-label">${escapeHtml(item.timing || '예정')} · ${escapeHtml(item.title)}</div>
+                    <div>${escapeHtml(item.detail)}</div>
+                    ${ref ? `
+                      <button type="button" class="myth-source-link" data-joy-jump="${escapeHtml(ref.stageId)}/${escapeHtml(ref.topicId)}">
+                        미리 공부하기: ${escapeHtml(ref.label)} →
+                      </button>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>
+        ` : ''}
+
+        <!-- Block 3: Merged Personalized Action Points (Traits + Focus, No Duplication) -->
+        ${(() => {
+          const points = Array.isArray(syn.actionPoints) && syn.actionPoints.length > 0
+            ? syn.actionPoints
+            : Array.isArray(syn.weeklyFocus)
+              ? syn.weeklyFocus
+              : [];
+          if (points.length === 0) return '';
+          return `
+            <section class="block">
+              <h2 class="block-heading">${escapeHtml(babyName)} 맞춤 포인트</h2>
+              <div class="myth-list">
+                ${points.map((item) => {
+                  const ref = findTopicTitle(item.relatedTopic);
+                  return `
+                    <div class="myth-card">
+                      <div class="joy-focus-title">${escapeHtml(item.title)}</div>
+                      <div class="fact-text">${escapeHtml(item.detail)}</div>
+                      ${ref ? `
+                        <button type="button" class="myth-source-link" data-joy-jump="${escapeHtml(ref.stageId)}/${escapeHtml(ref.topicId)}">
+                          관련 가이드: ${escapeHtml(ref.label)} →
+                        </button>
+                      ` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+              <div class="joy-meta-foot">
+                마지막 정리: ${escapeHtml(formatDateTime(syn.generatedAt))}
+                ${syn.modelUsed ? ` · ${escapeHtml(syn.modelUsed)}` : ''}
+                ${syn.usage ? ` · 토큰 ${syn.usage.inputTokens.toLocaleString()}/${syn.usage.outputTokens.toLocaleString()}` : ''}
+              </div>
+            </section>
+          `;
+        })()}
+      ` : `
+        <section class="block">
+          <div class="joy-card">
+            <p class="joy-hint" style="margin:0">아직 맞춤 정리가 없습니다. 기록을 남긴 뒤 상단의 <strong>맞춤 정리 업데이트</strong>를 누르면 다가올 변화와 ${escapeHtml(babyName)} 맞춤 포인트가 채워집니다.</p>
+          </div>
+        </section>
+      `}
+
+      <!-- Block 3: Permanent Cumulative Notes Archive -->
+      <section class="block">
+        <div class="joy-archive-head">
+          <h2 class="block-heading" style="margin:0;border:none;padding:0">누적 기록 (${allNotes.length}건 · 영구 보관)</h2>
+          <input
+            id="joy-notes-search"
+            class="joy-mini-search"
+            type="search"
+            value="${escapeHtml(joyState.notesQuery)}"
+            placeholder="과거 기록 검색…"
+          />
+        </div>
+        <div class="nav-divider" style="margin:8px 0 12px"></div>
+
+        ${visibleNotes.length === 0 ? `
+          <p class="joy-hint">${q ? '검색과 일치하는 기록이 없습니다.' : '아직 작성된 기록이 없습니다. 위에서 첫 기록을 남겨보세요.'}</p>
+        ` : `
+          <div class="myth-list">
+            ${visibleNotes.map((note) => {
+              const noteDateStr = (note.createdAt || '').slice(0, 10);
+              const noteAge = baby.birthDate && noteDateStr ? window.JoyAI.calcBabyAge(baby.birthDate, new Date(noteDateStr + 'T12:00:00')) : null;
+              const isEditing = joyState.editingNoteId === note.id;
+
+              if (isEditing) {
+                return `
+                  <div class="myth-card">
+                    <textarea id="joy-edit-textarea" class="joy-textarea" rows="3">${escapeHtml(note.text)}</textarea>
+                    <div class="joy-form-actions" style="margin-top:8px">
+                      <button type="button" class="joy-primary-btn" data-save-edit="${escapeHtml(note.id)}">수정 저장</button>
+                      <button type="button" class="action-btn" data-cancel-edit="1">취소</button>
+                    </div>
+                  </div>
+                `;
+              }
+
+              return `
+                <div class="myth-card">
+                  <div class="joy-note-head">
+                    <div class="joy-note-meta">
+                      <span>${escapeHtml(formatDateTime(note.createdAt))}</span>
+                      ${noteAge && noteAge.days >= 0 ? `<span class="joy-tag">D+${noteAge.days}</span>` : ''}
+                      <span class="joy-tag">${escapeHtml(note.author || '부모')}</span>
+                      ${note.source === 'voice' ? `<span class="joy-tag joy-tag-voice">음성</span>` : ''}
+                      ${note.updatedAt && note.updatedAt !== note.createdAt ? `<span class="joy-edited">수정됨</span>` : ''}
+                    </div>
+                    <div class="joy-note-actions">
+                      <button type="button" class="joy-text-btn" data-edit-note="${escapeHtml(note.id)}">수정</button>
+                      <button type="button" class="joy-text-btn joy-text-danger" data-delete-note="${escapeHtml(note.id)}">삭제</button>
+                    </div>
+                  </div>
+                  <div class="joy-note-body">${escapeHtml(note.text).replace(/\n/g, '<br>')}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          ${remainingCount > 0 ? `
+            <div style="margin-top:12px;text-align:center">
+              <button type="button" id="joy-load-more" class="action-btn">이전 기록 더 보기 (${remainingCount}건 남음)</button>
+            </div>
+          ` : ''}
+        `}
+      </section>
+    `;
+  }
+
+  let activeContainer = null;
+
+  function rerenderIfActive() {
+    if (activeContainer && window.location.hash === '#baby') {
+      renderView(activeContainer);
+    }
+  }
+
+  function renderView(container) {
+    activeContainer = container;
+    container.innerHTML = joyState.unlocked ? renderUnlockedHtml() : renderLockedHtml();
+    bindViewEvents(container);
+  }
+
+  function bindViewEvents(container) {
+    // Mode switch when locked
+    container.querySelectorAll('[data-joy-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        joyState.lockedMode = btn.dataset.joyMode;
+        joyState.statusError = '';
+        renderView(container);
+      });
+    });
+
+    // Unlock form
+    const unlockForm = container.querySelector('#joy-unlock-form');
+    if (unlockForm) {
+      unlockForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const pw = container.querySelector('#joy-unlock-pw').value;
+        const tokInput = container.querySelector('#joy-unlock-token');
+        const repoInput = container.querySelector('#joy-unlock-repo');
+        const tok = tokInput ? tokInput.value.trim() : '';
+        const repo = repoInput ? repoInput.value.trim() : '';
+        unlockWithPassphrase(pw, tok, repo);
+      });
+    }
+
+    // Initial setup form
+    const setupForm = container.querySelector('#joy-setup-form');
+    if (setupForm) {
+      setupForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = container.querySelector('#setup-name').value.trim() || '우리 아기';
+        const birthDate = container.querySelector('#setup-birth').value;
+        const feedingType = container.querySelector('#setup-feeding').value.trim();
+        const basics = container.querySelector('#setup-basics').value.trim();
+        const passphrase = container.querySelector('#setup-pw').value;
+        const provider = container.querySelector('#setup-provider').value;
+        const apiKey = container.querySelector('#setup-apikey').value.trim();
+        const githubRepo = container.querySelector('#setup-gh-repo').value.trim();
+        const githubToken = container.querySelector('#setup-gh-token').value.trim();
+
+        joyState.config = {
+          ...joyState.config,
+          passphrase,
+          provider,
+          apiKey,
+          sttModel: provider === 'openai' ? 'gpt-transcribe' : 'gemini-3.8-flash',
+          agentModel: provider === 'openai' ? 'gpt-4.1-mini' : 'gemini-3.8-flash',
+          githubRepo,
+          githubToken
+        };
+        window.JoySync.saveDeviceConfig(joyState.config);
+
+        joyState.data = window.JoySync.createEmptyJoyData({ name, birthDate, feedingType, basics });
+        joyState.unlocked = true;
+        await persistData('맞춤 공간을 생성했습니다');
+      });
+    }
+
+    // Pair device form
+    const pairForm = container.querySelector('#joy-pair-form');
+    if (pairForm) {
+      pairForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const code = container.querySelector('#pair-code').value.trim();
+        const pw = container.querySelector('#pair-pw').value;
+        const author = container.querySelector('#pair-author').value;
+        joyState.statusError = '';
+        joyState.loading = true;
+        renderView(container);
+        try {
+          const decoded = await window.JoyCrypto.decodePairingCode(code, pw);
+          joyState.config = {
+            ...joyState.config,
+            ...decoded,
+            passphrase: pw,
+            author
+          };
+          window.JoySync.saveDeviceConfig(joyState.config);
+          await unlockWithPassphrase(pw);
+        } catch (err) {
+          joyState.loading = false;
+          joyState.statusError = err.message || '연결 코드 복호화에 실패했습니다.';
+          renderView(container);
+        }
+      });
+    }
+
+    // Unlocked controls
+    const runBtn = container.querySelector('#joy-run-synthesis');
+    if (runBtn) runBtn.addEventListener('click', runSynthesis);
+
+    const bannerBtn = container.querySelector('#joy-banner-sync');
+    if (bannerBtn) bannerBtn.addEventListener('click', runSynthesis);
+
+    const refreshBtn = container.querySelector('#joy-refresh');
+    if (refreshBtn) refreshBtn.addEventListener('click', refreshFromRemote);
+
+    const settingsBtn = container.querySelector('#joy-toggle-settings');
+    if (settingsBtn) {
+      settingsBtn.addEventListener('click', () => {
+        joyState.showSettings = !joyState.showSettings;
+        renderView(container);
+      });
+    }
+
+    const closeSettingsBtn = container.querySelector('#joy-close-settings');
+    if (closeSettingsBtn) {
+      closeSettingsBtn.addEventListener('click', () => {
+        joyState.showSettings = false;
+        renderView(container);
+      });
+    }
+
+    const lockBtn = container.querySelector('#joy-lock');
+    if (lockBtn) {
+      lockBtn.addEventListener('click', () => {
+        cancelVoiceRecording();
+        window.JoySync.clearPassphrase();
+        joyState.config.passphrase = '';
+        joyState.unlocked = false;
+        joyState.data = null;
+        joyState.showSettings = false;
+        joyState.lockedMode = 'unlock';
+        hooks.onStateChange();
+        renderView(container);
+        hooks.showToast('맞춤 공간을 잠갔습니다');
+      });
+    }
+
+    // Voice & Composer
+    const voiceBtn = container.querySelector('#joy-voice-btn');
+    if (voiceBtn) voiceBtn.addEventListener('click', toggleVoiceRecording);
+
+    const voiceCancel = container.querySelector('#joy-voice-cancel');
+    if (voiceCancel) voiceCancel.addEventListener('click', cancelVoiceRecording);
+
+    const draftInput = container.querySelector('#joy-draft-input');
+    if (draftInput) {
+      draftInput.addEventListener('input', (e) => {
+        joyState.draftText = e.target.value;
+        if (!joyState.draftText.trim()) joyState.draftSource = 'text';
+      });
+    }
+
+    container.querySelectorAll('[data-set-author]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        joyState.config.author = btn.dataset.setAuthor;
+        window.JoySync.saveDeviceConfig(joyState.config);
+        renderView(container);
+      });
+    });
+
+    const saveNoteBtn = container.querySelector('#joy-save-note');
+    if (saveNoteBtn) {
+      saveNoteBtn.addEventListener('click', async () => {
+        const text = joyState.draftText.trim();
+        if (!text) {
+          hooks.showToast('기록할 내용을 먼저 입력하거나 말씀해 주세요');
+          return;
+        }
+        const now = new Date().toISOString();
+        const note = {
+          id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          createdAt: now,
+          updatedAt: now,
+          author: joyState.config.author || '아빠',
+          source: joyState.draftSource || 'text',
+          text
+        };
+        joyState.data.notes = [note, ...(joyState.data.notes || [])];
+        joyState.draftText = '';
+        joyState.draftSource = 'text';
+        await persistData('기록을 저장했습니다');
+      });
+    }
+
+    // Settings form
+    const settingsForm = container.querySelector('#joy-settings-form');
+    if (settingsForm) {
+      const providerSel = container.querySelector('#cfg-provider');
+      providerSel.addEventListener('change', () => {
+        const sttInput = container.querySelector('#cfg-stt-model');
+        const agentInput = container.querySelector('#cfg-agent-model');
+        if (providerSel.value === 'openai') {
+          if (sttInput.value.startsWith('gemini')) sttInput.value = 'gpt-transcribe';
+          if (agentInput.value.startsWith('gemini')) agentInput.value = 'gpt-4.1-mini';
+        } else {
+          if (!sttInput.value.startsWith('gemini')) sttInput.value = 'gemini-3.8-flash';
+          if (!agentInput.value.startsWith('gemini')) agentInput.value = 'gemini-3.8-flash';
+        }
+      });
+
+      settingsForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        joyState.data.baby = {
+          name: container.querySelector('#cfg-name').value.trim() || '우리 아기',
+          birthDate: container.querySelector('#cfg-birth').value,
+          feedingType: container.querySelector('#cfg-feeding').value.trim(),
+          basics: container.querySelector('#cfg-basics').value.trim()
+        };
+        const newGhToken = container.querySelector('#cfg-gh-token').value.trim();
+        if (newGhToken && !newGhToken.startsWith('github_pat_') && !newGhToken.startsWith('ghp_')) {
+          joyState.statusError = 'GitHub 토큰 형식이 올바르지 않습니다 (github_pat_... 로 시작해야 합니다. 브라우저 자동완성이 비밀번호를 넣었는지 확인해 주세요).';
+          renderView(container);
+          return;
+        }
+        joyState.config = {
+          ...joyState.config,
+          author: container.querySelector('#cfg-author').value,
+          provider: container.querySelector('#cfg-provider').value,
+          apiKey: container.querySelector('#cfg-apikey').value.trim(),
+          sttModel: container.querySelector('#cfg-stt-model').value.trim() || 'gemini-3.8-flash',
+          agentModel: container.querySelector('#cfg-agent-model').value.trim() || 'gemini-3.8-flash',
+          githubToken: newGhToken,
+          githubRepo: container.querySelector('#cfg-gh-repo').value.trim() || window.JoySync.DEFAULT_REPO
+        };
+        window.JoySync.saveDeviceConfig(joyState.config);
+        joyState.showSettings = false;
+        await persistData('설정을 저장했습니다');
+      });
+    }
+
+    const listModelsBtn = container.querySelector('#joy-list-models');
+    if (listModelsBtn) {
+      listModelsBtn.addEventListener('click', async () => {
+        const tempCfg = {
+          provider: container.querySelector('#cfg-provider').value,
+          apiKey: container.querySelector('#cfg-apikey').value.trim()
+        };
+        listModelsBtn.disabled = true;
+        listModelsBtn.textContent = '조회 중…';
+        try {
+          joyState.availableModels = await window.JoyAI.fetchAvailableModels(tempCfg);
+          joyState.statusError = '';
+        } catch (err) {
+          joyState.statusError = err.message || '모델 조회 실패';
+        } finally {
+          renderView(container);
+        }
+      });
+    }
+
+    const copyPairingBtn = container.querySelector('#joy-copy-pairing');
+    if (copyPairingBtn) {
+      copyPairingBtn.addEventListener('click', async () => {
+        try {
+          const payload = {
+            provider: joyState.config.provider,
+            apiKey: joyState.config.apiKey,
+            sttModel: joyState.config.sttModel,
+            agentModel: joyState.config.agentModel,
+            githubToken: joyState.config.githubToken,
+            githubRepo: joyState.config.githubRepo
+          };
+          const code = await window.JoyCrypto.encodePairingCode(payload, joyState.config.passphrase);
+          hooks.copyText(code, '가족 기기 연결 코드를 복사했습니다 (카톡으로 공유 후 가족 비밀번호로 해제)');
+        } catch (err) {
+          joyState.statusError = err.message || '연결 코드 생성 실패';
+          renderView(container);
+        }
+      });
+    }
+
+    const exportBtn = container.querySelector('#joy-export-backup');
+    if (exportBtn) {
+      exportBtn.addEventListener('click', () => {
+        window.JoySync.downloadBackupJson(joyState.data);
+        hooks.showToast('기록 JSON 백업 파일을 다운로드했습니다');
+      });
+    }
+
+    // Topic jump links inside synthesis
+    container.querySelectorAll('[data-joy-jump]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [stageId, topicId] = btn.dataset.joyJump.split('/');
+        hooks.onJumpTopic(stageId, topicId);
+      });
+    });
+
+    // Notes search & edit & delete & load more
+    const notesSearch = container.querySelector('#joy-notes-search');
+    if (notesSearch) {
+      notesSearch.addEventListener('input', (e) => {
+        const pos = e.target.selectionStart;
+        joyState.notesQuery = e.target.value;
+        joyState.notesLimit = 5;
+        renderView(container);
+        const reInput = container.querySelector('#joy-notes-search');
+        if (reInput) {
+          reInput.focus();
+          reInput.setSelectionRange(pos, pos);
+        }
+      });
+    }
+
+    container.querySelectorAll('[data-edit-note]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        joyState.editingNoteId = btn.dataset.editNote;
+        renderView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-cancel-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        joyState.editingNoteId = null;
+        renderView(container);
+      });
+    });
+
+    container.querySelectorAll('[data-save-edit]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const noteId = btn.dataset.saveEdit;
+        const ta = container.querySelector('#joy-edit-textarea');
+        const newText = ta ? ta.value.trim() : '';
+        if (!newText) {
+          hooks.showToast('내용이 비어 있습니다');
+          return;
+        }
+        joyState.data.notes = (joyState.data.notes || []).map((n) =>
+          n.id === noteId ? { ...n, text: newText, updatedAt: new Date().toISOString() } : n
+        );
+        joyState.editingNoteId = null;
+        await persistData('기록을 수정했습니다');
+      });
+    });
+
+    container.querySelectorAll('[data-delete-note]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const noteId = btn.dataset.deleteNote;
+        if (!window.confirm('이 기록을 삭제할까요?')) return;
+        joyState.data.notes = (joyState.data.notes || []).filter((n) => n.id !== noteId);
+        joyState.data.deletedIds = Array.from(new Set([...(joyState.data.deletedIds || []), noteId]));
+        await persistData('기록을 삭제했습니다');
+      });
+    });
+
+    const loadMoreBtn = container.querySelector('#joy-load-more');
+    if (loadMoreBtn) {
+      loadMoreBtn.addEventListener('click', () => {
+        joyState.notesLimit += 20;
+        renderView(container);
+      });
+    }
+  }
+
+  window.JoyUI = {
+    init,
+    renderView,
+    getBabyName,
+    getSidebarBadge,
+    getTopicNote
+  };
+})();
