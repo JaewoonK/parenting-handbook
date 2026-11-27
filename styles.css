@@ -953,6 +953,10 @@ input {
   resize: vertical;
 }
 
+.secret-input {
+  -webkit-text-security: disc;
+}
+
 .joy-form-actions {
   display: flex;
   flex-wrap: wrap;

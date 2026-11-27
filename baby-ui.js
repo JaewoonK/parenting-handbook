@@ -486,7 +486,7 @@
             </div>
             <div class="joy-field">
               <label for="setup-apikey">API 키 (이 기기에만 저장)</label>
-              <input id="setup-apikey" type="password" autocomplete="new-password" value="${escapeHtml(cfg.apiKey)}" placeholder="AIza... 또는 sk-..." />
+              <input id="setup-apikey" type="text" class="secret-input" autocomplete="off" spellcheck="false" value="${escapeHtml(cfg.apiKey)}" placeholder="AIza... 또는 sk-..." />
             </div>
           </div>
 
@@ -495,11 +495,11 @@
           <div class="joy-grid-2">
             <div class="joy-field">
               <label for="setup-gh-repo">비공개 저장소 (owner/repo)</label>
-              <input id="setup-gh-repo" type="text" autocomplete="off" value="${escapeHtml(cfg.githubRepo)}" placeholder="owner/private-repo" />
+              <input id="setup-gh-repo" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(cfg.githubRepo)}" placeholder="owner/private-repo" />
             </div>
             <div class="joy-field">
               <label for="setup-gh-token">GitHub Fine-grained PAT (Contents 쓰기 권한)</label>
-              <input id="setup-gh-token" type="password" autocomplete="new-password" value="${escapeHtml(cfg.githubToken)}" placeholder="github_pat_..." />
+              <input id="setup-gh-token" type="text" class="secret-input" autocomplete="off" spellcheck="false" value="${escapeHtml(cfg.githubToken)}" placeholder="github_pat_..." />
             </div>
           </div>
 
@@ -592,7 +592,7 @@
             </div>
             <div class="joy-field">
               <label for="cfg-apikey">AI API 키 (이 기기 localStorage 전용)</label>
-              <input id="cfg-apikey" type="password" autocomplete="new-password" value="${escapeHtml(cfg.apiKey)}" placeholder="AIza... 또는 sk-..." />
+              <input id="cfg-apikey" type="text" class="secret-input" autocomplete="off" spellcheck="false" value="${escapeHtml(cfg.apiKey)}" placeholder="AIza... 또는 sk-..." />
             </div>
           </div>
           <div class="joy-grid-2">
@@ -619,7 +619,7 @@
           <div class="joy-grid-2">
             <div class="joy-field">
               <label for="cfg-gh-token">GitHub 동기화 토큰 (Fine-grained PAT)</label>
-              <input id="cfg-gh-token" type="password" autocomplete="new-password" value="${escapeHtml(cfg.githubToken)}" placeholder="github_pat_..." />
+              <input id="cfg-gh-token" type="text" class="secret-input" autocomplete="off" spellcheck="false" value="${escapeHtml(cfg.githubToken)}" placeholder="github_pat_..." />
             </div>
             <div class="joy-field">
               <label for="cfg-gh-repo">비공개 저장소 (owner/repo)</label>
@@ -1133,15 +1133,45 @@
             githubToken: readVal('#cfg-gh-token', joyState.config.githubToken),
             githubRepo: readVal('#cfg-gh-repo', joyState.config.githubRepo)
           };
+
+          if (payload.githubToken && !payload.githubToken.startsWith('github_pat_') && !payload.githubToken.startsWith('ghp_')) {
+            joyState.statusError = 'GitHub 토큰 형식이 올바르지 않아 연결 코드를 만들 수 없습니다 (github_pat_... 로 시작해야 합니다).';
+            renderView(container);
+            return;
+          }
+
+          // Live-verify the GitHub token before copying so a broken 401 token is never shared
+          if (payload.githubToken && payload.githubRepo) {
+            copyPairingBtn.disabled = true;
+            copyPairingBtn.textContent = '토큰 확인 중…';
+            const checkRes = await fetch(`https://api.github.com/repos/${payload.githubRepo}`, {
+              headers: {
+                Authorization: `Bearer ${payload.githubToken}`,
+                Accept: 'application/vnd.github+json'
+              },
+              cache: 'no-store'
+            });
+            copyPairingBtn.disabled = false;
+            copyPairingBtn.textContent = tr('copyPairCode');
+            if (!checkRes.ok) {
+              joyState.statusError = `현재 입력된 GitHub 토큰이 유효하지 않습니다 (${checkRes.status}). 유효한 토큰으로 바꾼 뒤 다시 복사해 주세요.`;
+              renderView(container);
+              return;
+            }
+          }
+
+          joyState.statusError = '';
           const code = await window.JoyCrypto.encodePairingCode(payload, joyState.config.passphrase);
           if (!payload.apiKey) {
             hooks.copyText(code, '코드 복사됨 (주의: AI API 키가 비어 있어 음성·AI 정리는 미포함)');
           } else if (!payload.githubToken || !payload.githubRepo) {
             hooks.copyText(code, '코드 복사됨 (주의: GitHub 저장소/토큰이 비어 있음)');
           } else {
-            hooks.copyText(code, '연결 코드 복사 완료 (동기화 ✓ · AI 키 ✓)');
+            hooks.copyText(code, '연결 코드 복사 완료 (토큰 검증 ✓ · AI 키 ✓)');
           }
         } catch (err) {
+          copyPairingBtn.disabled = false;
+          copyPairingBtn.textContent = tr('copyPairCode');
           joyState.statusError = err.message || '연결 코드 생성 실패';
           renderView(container);
         }
