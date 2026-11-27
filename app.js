@@ -1,7 +1,6 @@
 (function () {
   'use strict';
 
-  const STAGES = window.PARENTING_STAGES || [];
   const READ_STORAGE_KEY = 'parenting_handbook_read_v1';
 
   const els = {
@@ -9,9 +8,14 @@
     backdrop: document.getElementById('sidebar-backdrop'),
     menuToggle: document.getElementById('menu-toggle'),
     menuClose: document.getElementById('menu-close'),
+    mobileLangBtn: document.getElementById('mobile-lang-btn'),
     mobileSearchBtn: document.getElementById('mobile-search-btn'),
     mobileStageLabel: document.getElementById('mobile-stage-label'),
     mobileTopicLabel: document.getElementById('mobile-topic-label'),
+    brandTitle: document.getElementById('brand-title'),
+    brandSub: document.getElementById('brand-sub'),
+    navStageLabel: document.getElementById('nav-stage-label'),
+    sidebarKbdHint: document.getElementById('sidebar-kbd-hint'),
     searchInput: document.getElementById('search-input'),
     searchResults: document.getElementById('search-results'),
     navContainer: document.getElementById('nav-container'),
@@ -27,10 +31,18 @@
     toast: document.getElementById('toast')
   };
 
+  function tr(key, vars) {
+    return window.HandbookI18n ? window.HandbookI18n.t(key, vars) : key;
+  }
+
+  function getStages() {
+    return window.HandbookI18n ? window.HandbookI18n.getStages() : (window.PARENTING_STAGES || []);
+  }
+
   let state = {
-    view: 'topic', // 'topic' | 'joy'
-    stageId: STAGES[0] ? STAGES[0].id : '',
-    topicId: STAGES[0] && STAGES[0].topics[0] ? STAGES[0].topics[0].id : '',
+    view: 'home', // 'home' | 'topic' | 'joy'
+    stageId: getStages()[0] ? getStages()[0].id : '0-1m',
+    topicId: getStages()[0] && getStages()[0].topics[0] ? getStages()[0].topics[0].id : '',
     mythFilter: 'all',
     readSet: loadReadSet()
   };
@@ -51,7 +63,7 @@
     try {
       localStorage.setItem(READ_STORAGE_KEY, JSON.stringify([...state.readSet]));
     } catch {
-      // Ignore storage errors in private mode
+      // Ignore storage errors
     }
   }
 
@@ -60,7 +72,7 @@
   }
 
   function escapeHtml(str) {
-    return String(str)
+    return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -69,7 +81,8 @@
   }
 
   function findStage(stageId) {
-    return STAGES.find((s) => s.id === stageId) || STAGES[0];
+    const stages = getStages();
+    return stages.find((s) => s.id === stageId) || stages[0];
   }
 
   function findTopic(stage, topicId) {
@@ -79,7 +92,7 @@
 
   function getFlatTopicOrder() {
     const list = [];
-    for (const stage of STAGES) {
+    for (const stage of getStages()) {
       for (const topic of stage.topics) {
         list.push({ stageId: stage.id, stageShort: stage.shortLabel, topicId: topic.id, title: topic.title });
       }
@@ -93,7 +106,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       els.toast.hidden = true;
-    }, 2000);
+    }, 2200);
   }
 
   async function copyText(text, successMsg) {
@@ -112,28 +125,28 @@
       }
       showToast(successMsg);
     } catch {
-      showToast('복사에 실패했습니다. 직접 선택해 복사해 주세요.');
+      showToast(tr('toastCopyFail'));
     }
   }
 
   function buildShareSummary(stage, topic) {
     const lines = [];
-    lines.push(`[육아 핸드북 · ${stage.shortLabel}] ${topic.title}`);
+    lines.push(`[${tr('brandTitle')} · ${stage.shortLabel}] ${topic.title}`);
     lines.push('');
-    lines.push(`핵심: ${topic.tldr}`);
+    lines.push(`${tr('tldrLabel')}: ${topic.tldr}`);
 
     if (topic.myths && topic.myths.length > 0) {
       lines.push('');
-      lines.push('■ 흔한 오해 vs 팩트');
+      lines.push(`■ ${tr('mythsHeading')}`);
       for (const m of topic.myths) {
-        lines.push(`- 오해: ${m.myth}`);
-        lines.push(`  → 팩트: ${m.fact}`);
+        lines.push(`- ${tr('badgeMyth')}: ${m.myth}`);
+        lines.push(`  → ${tr('badgeFact')}: ${m.fact}`);
       }
     }
 
     if (topic.metrics && topic.metrics.length > 0) {
       lines.push('');
-      lines.push('■ 핵심 기준');
+      lines.push(`■ ${tr('metricsHeading')}`);
       for (const item of topic.metrics) {
         lines.push(`- ${item.label}: ${item.value}`);
       }
@@ -141,7 +154,7 @@
 
     if (topic.redFlags && topic.redFlags.length > 0) {
       lines.push('');
-      lines.push('■ 바로 병원 갈 신호');
+      lines.push(`■ ${tr('redFlagsHeading')}`);
       for (const flag of topic.redFlags) {
         lines.push(`- ${flag}`);
       }
@@ -150,29 +163,61 @@
     return lines.join('\n');
   }
 
+  function applyStaticChromeLanguage() {
+    const lang = window.HandbookI18n ? window.HandbookI18n.getLang() : 'ko';
+    if (els.brandTitle) els.brandTitle.textContent = tr('brandTitle');
+    if (els.brandSub) els.brandSub.textContent = tr('brandSub');
+    if (els.menuToggle) els.menuToggle.textContent = tr('menu');
+    if (els.menuClose) els.menuClose.textContent = tr('close');
+    if (els.mobileSearchBtn) els.mobileSearchBtn.textContent = tr('search');
+    if (els.mobileLangBtn) els.mobileLangBtn.textContent = lang === 'ko' ? 'EN' : '한';
+    if (els.searchInput) els.searchInput.placeholder = tr('searchPlaceholder');
+    if (els.navStageLabel) els.navStageLabel.textContent = tr('stageLabel');
+    if (els.sidebarKbdHint) els.sidebarKbdHint.innerHTML = tr('shortcutHint');
+
+    document.querySelectorAll('[data-set-lang]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.setLang === lang);
+    });
+  }
+
+  function navigateHome(opts = {}) {
+    state.view = 'home';
+    if (!opts.skipHash && window.location.hash !== '' && window.location.hash !== '#home') {
+      window.location.hash = '#home';
+    }
+    const currentStageId = window.JoyUI && window.JoyUI.getCurrentStageId ? window.JoyUI.getCurrentStageId() : null;
+    if (currentStageId) {
+      state.stageId = currentStageId;
+    }
+    renderSidebar();
+    renderHome();
+    if (!opts.keepDrawerOpen) closeDrawer();
+    if (!opts.keepScroll) window.scrollTo(0, 0);
+  }
+
   function navigateJoy(opts = {}) {
     state.view = 'joy';
     if (window.location.hash !== '#baby' && !opts.skipHash) {
       window.location.hash = '#baby';
     }
     renderSidebar();
-    const badge = window.JoyUI ? window.JoyUI.getSidebarBadge() : { title: '우리 아기 맞춤' };
-    els.mobileStageLabel.textContent = '우리 아기';
+    const badge = window.JoyUI ? window.JoyUI.getSidebarBadge() : { title: tr('babyNavLockedTitle') };
+    els.mobileStageLabel.textContent = tr('babyMobileStage');
     els.mobileTopicLabel.textContent = badge.title;
-    document.title = `${badge.title} · 육아 핸드북`;
+    document.title = `${badge.title} · ${tr('brandTitle')}`;
     if (window.JoyUI) {
       window.JoyUI.renderView(els.article);
     }
-    if (!opts.keepDrawerOpen) {
-      closeDrawer();
-    }
-    if (!opts.keepScroll) {
-      window.scrollTo(0, 0);
-    }
+    if (!opts.keepDrawerOpen) closeDrawer();
+    if (!opts.keepScroll) window.scrollTo(0, 0);
   }
 
   function navigate(stageId, topicId, opts = {}) {
-    if (stageId === 'joy') {
+    if (stageId === 'home') {
+      navigateHome(opts);
+      return;
+    }
+    if (stageId === 'joy' || stageId === 'baby') {
       navigateJoy(opts);
       return;
     }
@@ -191,22 +236,17 @@
 
     renderSidebar();
     renderArticle(stage, topic);
-    if (!opts.keepDrawerOpen) {
-      closeDrawer();
-    }
-
-    if (!opts.keepScroll) {
-      window.scrollTo(0, 0);
-    }
+    if (!opts.keepDrawerOpen) closeDrawer();
+    if (!opts.keepScroll) window.scrollTo(0, 0);
   }
 
   function parseHash() {
     const hash = window.location.hash.replace(/^#/, '');
-    if (hash === 'baby') {
-      return { stageId: 'joy', topicId: '' };
+    if (!hash || hash === 'home') {
+      return { stageId: 'home', topicId: '' };
     }
-    if (!hash) {
-      return { stageId: STAGES[0].id, topicId: STAGES[0].topics[0].id };
+    if (hash === 'baby') {
+      return { stageId: 'baby', topicId: '' };
     }
     const [stageId, topicId] = hash.split('/');
     const stage = findStage(stageId);
@@ -215,9 +255,11 @@
   }
 
   function renderSidebar() {
+    applyStaticChromeLanguage();
+    const stages = getStages();
     const activeStage = findStage(state.stageId);
+    const currentBabyStage = window.JoyUI && window.JoyUI.getCurrentStageId ? window.JoyUI.getCurrentStageId() : null;
 
-    // Joy top button
     if (els.joyNavBtn && window.JoyUI) {
       const badge = window.JoyUI.getSidebarBadge();
       els.joyNavTitle.textContent = badge.title;
@@ -225,13 +267,13 @@
       els.joyNavBtn.classList.toggle('active', state.view === 'joy');
     }
 
-    // Stage buttons
-    els.stageList.innerHTML = STAGES.map((stage) => {
+    els.stageList.innerHTML = stages.map((stage) => {
       const isActive = state.view === 'topic' && stage.id === activeStage.id;
+      const isCurrent = currentBabyStage === stage.id;
       return `
         <button
           type="button"
-          class="stage-btn ${isActive ? 'active' : ''}"
+          class="stage-btn ${isActive ? 'active' : ''} ${isCurrent ? 'is-current' : ''}"
           data-stage="${escapeHtml(stage.id)}"
           role="tab"
           aria-selected="${isActive}"
@@ -241,12 +283,11 @@
       `;
     }).join('');
 
-    // Topic list for active stage
     els.activeStageHeading.textContent = activeStage.title;
 
     const countableTopics = activeStage.topics.filter((t) => !t.isMythIndex);
     const readCount = countableTopics.filter((t) => state.readSet.has(topicKey(activeStage.id, t.id))).length;
-    els.stageProgress.textContent = countableTopics.length > 0 ? `${readCount}/${countableTopics.length} 읽음` : '';
+    els.stageProgress.textContent = countableTopics.length > 0 ? tr('readProgress', { r: readCount, t: countableTopics.length }) : '';
 
     els.topicList.innerHTML = activeStage.topics.map((topic) => {
       const isActive = state.view === 'topic' && topic.id === state.topicId;
@@ -267,9 +308,90 @@
     }).join('');
   }
 
-  function renderMythIndex(stage, topic) {
+  function renderHome() {
+    els.mobileStageLabel.textContent = tr('brandTitle');
+    els.mobileTopicLabel.textContent = tr('homeTitle');
+    document.title = `${tr('brandTitle')} · ${tr('homeTitle')}`;
+
+    const summary = window.JoyUI && window.JoyUI.getHomeSummary ? window.JoyUI.getHomeSummary() : { unlocked: false, stageId: null };
+    const stages = getStages().slice();
+
+    // Put the baby's current-age stage first so it is immediately reachable
+    if (summary.stageId) {
+      const idx = stages.findIndex((s) => s.id === summary.stageId);
+      if (idx > 0) {
+        const [cur] = stages.splice(idx, 1);
+        stages.unshift(cur);
+      }
+    }
+
+    const babyBarHtml = summary.unlocked
+      ? `
+        <button type="button" class="home-baby-bar" data-open-joy="1">
+          <div class="home-baby-main">
+            <div class="home-baby-title">${escapeHtml(summary.name)}${summary.ageLabel ? ` · ${escapeHtml(summary.ageLabel)}` : ''}</div>
+            ${summary.nextUpcoming ? `<div class="home-baby-next">${escapeHtml(tr('nextUpcomingLabel'))}: ${escapeHtml(summary.nextUpcoming)}</div>` : ''}
+          </div>
+          <span class="home-baby-cta">${escapeHtml(tr('openBabySpace'))}</span>
+        </button>
+      `
+      : `
+        <button type="button" class="home-baby-bar is-locked" data-open-joy="1">
+          <div class="home-baby-main">
+            <div class="home-baby-title" style="font-weight:600;font-size:13.5px">${escapeHtml(tr('setupBabyHint'))}</div>
+          </div>
+        </button>
+      `;
+
+    els.article.innerHTML = `
+      <div class="home-header">
+        <div class="breadcrumb">${escapeHtml(tr('homeBreadcrumb'))}</div>
+        <h1 class="article-title" style="margin:6px 0 0">${escapeHtml(tr('homeTitle'))}</h1>
+        <p class="home-sub">${escapeHtml(tr('homeSubtitle'))}</p>
+      </div>
+
+      ${babyBarHtml}
+
+      <div class="toc-grid">
+        ${stages.map((stage) => {
+          const isCurrent = summary.stageId === stage.id;
+          return `
+            <section class="toc-card ${isCurrent ? 'is-current' : ''}">
+              <div class="toc-card-head">
+                <span class="toc-card-title">${escapeHtml(stage.title)}</span>
+                ${isCurrent ? `<span class="toc-current-badge">${escapeHtml(tr('currentStageBadge'))}</span>` : ''}
+              </div>
+              <ul class="toc-list">
+                ${stage.topics.map((topic) => {
+                  const isRead = state.readSet.has(topicKey(stage.id, topic.id));
+                  return `
+                    <li>
+                      <button
+                        type="button"
+                        class="toc-link ${isRead ? 'is-read' : ''}"
+                        data-jump-stage="${escapeHtml(stage.id)}"
+                        data-jump-topic="${escapeHtml(topic.id)}"
+                      >
+                        <span class="topic-dot" aria-hidden="true"></span>
+                        <span>${escapeHtml(topic.title)}</span>
+                      </button>
+                    </li>
+                  `;
+                }).join('')}
+              </ul>
+            </section>
+          `;
+        }).join('')}
+      </div>
+
+      <footer class="disclaimer">${escapeHtml(tr('disclaimer'))}</footer>
+    `;
+  }
+
+  function renderMythIndex() {
+    const stages = getStages();
     const allMyths = [];
-    for (const s of STAGES) {
+    for (const s of stages) {
       for (const t of s.topics) {
         if (t.isMythIndex || !t.myths || t.myths.length === 0) continue;
         for (const m of t.myths) {
@@ -286,8 +408,8 @@
     }
 
     const filterOptions = [
-      { id: 'all', label: `전체 (${allMyths.length})` },
-      ...STAGES.map((s) => {
+      { id: 'all', label: tr('filterAll', { n: allMyths.length }) },
+      ...stages.map((s) => {
         const count = allMyths.filter((m) => m.stageId === s.id).length;
         return { id: s.id, label: `${s.shortLabel} (${count})` };
       }).filter((f) => !f.label.endsWith('(0)'))
@@ -298,7 +420,7 @@
       : allMyths.filter((m) => m.stageId === state.mythFilter);
 
     return `
-      <div class="filter-row" role="group" aria-label="시기별 필터">
+      <div class="filter-row" role="group" aria-label="Stage filter">
         ${filterOptions.map((opt) => `
           <button
             type="button"
@@ -313,11 +435,11 @@
         ${filtered.map((item) => `
           <div class="myth-card">
             <div class="myth-row">
-              <span class="badge badge-myth">오해</span>
+              <span class="badge badge-myth">${escapeHtml(tr('badgeMyth'))}</span>
               <span class="myth-text">${escapeHtml(item.myth)}</span>
             </div>
             <div class="myth-row">
-              <span class="badge badge-fact">팩트</span>
+              <span class="badge badge-fact">${escapeHtml(tr('badgeFact'))}</span>
               <span class="fact-text">${escapeHtml(item.fact)}</span>
             </div>
             <button
@@ -326,7 +448,7 @@
               data-jump-stage="${escapeHtml(item.stageId)}"
               data-jump-topic="${escapeHtml(item.topicId)}"
             >
-              ${escapeHtml(item.stageShort)} · ${escapeHtml(item.topicTitle)} 자세히 보기 →
+              ${escapeHtml(item.stageShort)} · ${escapeHtml(item.topicTitle)} · ${escapeHtml(tr('viewDetail'))}
             </button>
           </div>
         `).join('')}
@@ -337,7 +459,7 @@
   function renderArticle(stage, topic) {
     els.mobileStageLabel.textContent = stage.shortLabel;
     els.mobileTopicLabel.textContent = topic.title;
-    document.title = `${topic.title} · 육아 핸드북`;
+    document.title = `${topic.title} · ${tr('brandTitle')}`;
 
     const isRead = state.readSet.has(topicKey(stage.id, topic.id));
     const flatOrder = getFlatTopicOrder();
@@ -348,22 +470,21 @@
     let bodyHtml = '';
 
     if (topic.isMythIndex) {
-      bodyHtml = renderMythIndex(stage, topic);
+      bodyHtml = renderMythIndex();
     } else {
-      // 1. Myths vs Facts
       if (topic.myths && topic.myths.length > 0) {
         bodyHtml += `
           <section class="block">
-            <h2 class="block-heading">당연한 줄 알았던 오해 vs 팩트</h2>
+            <h2 class="block-heading">${escapeHtml(tr('mythsHeading'))}</h2>
             <div class="myth-list">
               ${topic.myths.map((m) => `
                 <div class="myth-card">
                   <div class="myth-row">
-                    <span class="badge badge-myth">오해</span>
+                    <span class="badge badge-myth">${escapeHtml(tr('badgeMyth'))}</span>
                     <span class="myth-text">${escapeHtml(m.myth)}</span>
                   </div>
                   <div class="myth-row">
-                    <span class="badge badge-fact">팩트</span>
+                    <span class="badge badge-fact">${escapeHtml(tr('badgeFact'))}</span>
                     <span class="fact-text">${escapeHtml(m.fact)}</span>
                   </div>
                 </div>
@@ -373,11 +494,10 @@
         `;
       }
 
-      // 2. Key Metrics
       if (topic.metrics && topic.metrics.length > 0) {
         bodyHtml += `
           <section class="block">
-            <h2 class="block-heading">핵심 수치 · 기준</h2>
+            <h2 class="block-heading">${escapeHtml(tr('metricsHeading'))}</h2>
             <div class="metrics-grid">
               ${topic.metrics.map((m) => `
                 <div class="metric-item">
@@ -390,11 +510,10 @@
         `;
       }
 
-      // 3. Actionable Guide Sections
       if (topic.sections && topic.sections.length > 0) {
         bodyHtml += `
           <section class="block">
-            <h2 class="block-heading">실전 가이드</h2>
+            <h2 class="block-heading">${escapeHtml(tr('guideHeading'))}</h2>
             ${topic.sections.map((sec) => `
               <div class="guide-group">
                 <h3 class="guide-subheading">${escapeHtml(sec.heading)}</h3>
@@ -407,24 +526,22 @@
         `;
       }
 
-      // 4. Proactive Preview (Coming up next)
       if (topic.preview) {
         bodyHtml += `
           <section class="block">
             <div class="preview-box">
-              <div class="preview-label">미리 알아둘 다음 변화</div>
+              <div class="preview-label">${escapeHtml(tr('previewLabel'))}</div>
               <div>${escapeHtml(topic.preview)}</div>
             </div>
           </section>
         `;
       }
 
-      // 5. Red Flags
       if (topic.redFlags && topic.redFlags.length > 0) {
         bodyHtml += `
           <section class="block">
             <div class="danger-box">
-              <h2 class="danger-heading">바로 병원 · 응급실 갈 신호</h2>
+              <h2 class="danger-heading">${escapeHtml(tr('redFlagsHeading'))}</h2>
               <ul class="danger-list">
                 ${topic.redFlags.map((flag) => `<li>${escapeHtml(flag)}</li>`).join('')}
               </ul>
@@ -436,15 +553,18 @@
 
     els.article.innerHTML = `
       <div class="article-meta-bar">
-        <div class="breadcrumb">${escapeHtml(stage.title)}</div>
+        <div class="breadcrumb">
+          <button type="button" class="breadcrumb-link" data-go-home="1">${escapeHtml(tr('backToHome'))}</button>
+          <span>${escapeHtml(stage.title)}</span>
+        </div>
         <div class="article-actions">
           ${!topic.isMythIndex ? `
-            <button type="button" id="btn-copy-summary" class="action-btn" title="카톡 공유용 요약 복사">요약 복사</button>
+            <button type="button" id="btn-copy-summary" class="action-btn">${escapeHtml(tr('copySummary'))}</button>
           ` : ''}
-          <button type="button" id="btn-copy-link" class="action-btn" title="이 주제 링크 복사">링크 복사</button>
+          <button type="button" id="btn-copy-link" class="action-btn">${escapeHtml(tr('copyLink'))}</button>
           ${!topic.isMythIndex ? `
             <button type="button" id="btn-toggle-read" class="action-btn ${isRead ? 'is-active' : ''}">
-              ${isRead ? '✓ 읽음' : '읽음 표시'}
+              ${isRead ? escapeHtml(tr('markedRead')) : escapeHtml(tr('markRead'))}
             </button>
           ` : ''}
         </div>
@@ -453,18 +573,18 @@
       <h1 class="article-title">${escapeHtml(topic.title)}</h1>
 
       <div class="tldr-box">
-        <span class="tldr-label">핵심</span>${escapeHtml(topic.tldr)}
+        <span class="tldr-label">${escapeHtml(tr('tldrLabel'))}</span>${escapeHtml(topic.tldr)}
       </div>
 
       ${(() => {
         const joyNote = window.JoyUI ? window.JoyUI.getTopicNote(stage.id, topic.id) : null;
         if (!joyNote) return '';
-        const bName = window.JoyUI.getBabyName ? window.JoyUI.getBabyName() : '우리 아기';
+        const bName = window.JoyUI.getBabyName ? window.JoyUI.getBabyName() : tr('babyMobileStage');
         return `
           <div class="joy-topic-note">
             <div class="joy-topic-note-head">
-              <span class="joy-topic-note-label">${escapeHtml(bName)} 맞춤 메모</span>
-              <button type="button" class="myth-source-link" style="margin:0" data-open-joy="1">${escapeHtml(bName)} 페이지 →</button>
+              <span class="joy-topic-note-label">${escapeHtml(bName)}${escapeHtml(tr('babyTopicNoteSuffix'))}</span>
+              <button type="button" class="myth-source-link" style="margin:0" data-open-joy="1">${escapeHtml(bName)}${escapeHtml(tr('babyPageBtnSuffix'))}</button>
             </div>
             <div>${escapeHtml(joyNote)}</div>
           </div>
@@ -473,39 +593,35 @@
 
       ${bodyHtml}
 
-      <nav class="article-pager" aria-label="이전 및 다음 주제">
+      <nav class="article-pager" aria-label="Previous and next topic">
         ${prevItem ? `
           <button type="button" class="pager-btn prev" data-jump-stage="${escapeHtml(prevItem.stageId)}" data-jump-topic="${escapeHtml(prevItem.topicId)}">
-            <span class="pager-dir">← 이전 (${escapeHtml(prevItem.stageShort)})</span>
+            <span class="pager-dir">${escapeHtml(tr('prevLabel', { stage: prevItem.stageShort }))}</span>
             <span class="pager-title">${escapeHtml(prevItem.title)}</span>
           </button>
         ` : '<span></span>'}
         ${nextItem ? `
           <button type="button" class="pager-btn next" data-jump-stage="${escapeHtml(nextItem.stageId)}" data-jump-topic="${escapeHtml(nextItem.topicId)}">
-            <span class="pager-dir">다음 (${escapeHtml(nextItem.stageShort)}) →</span>
+            <span class="pager-dir">${escapeHtml(tr('nextLabel', { stage: nextItem.stageShort }))}</span>
             <span class="pager-title">${escapeHtml(nextItem.title)}</span>
           </button>
         ` : ''}
       </nav>
 
-      <footer class="disclaimer">
-        미국소아과학회(AAP) · CDC · FDA · WHO 기준을 바탕으로 정리한 가족 학습용 요약입니다.
-        아기별 특이사항이나 응급 증상은 반드시 소아과 전문의(Pediatrician / ER)의 진료를 우선합니다.
-      </footer>
+      <footer class="disclaimer">${escapeHtml(tr('disclaimer'))}</footer>
     `;
 
-    // Bind article buttons
     const btnCopyLink = document.getElementById('btn-copy-link');
     if (btnCopyLink) {
       btnCopyLink.addEventListener('click', () => {
-        copyText(window.location.href, '현재 주제 링크를 복사했습니다');
+        copyText(window.location.href, tr('toastLinkCopied'));
       });
     }
 
     const btnCopySummary = document.getElementById('btn-copy-summary');
     if (btnCopySummary) {
       btnCopySummary.addEventListener('click', () => {
-        copyText(buildShareSummary(stage, topic), '공유용 핵심 요약을 복사했습니다');
+        copyText(buildShareSummary(stage, topic), tr('toastSummaryCopied'));
       });
     }
 
@@ -525,23 +641,43 @@
     }
   }
 
+  function rerenderCurrentView() {
+    renderSidebar();
+    if (state.view === 'home') {
+      renderHome();
+    } else if (state.view === 'joy') {
+      const badge = window.JoyUI ? window.JoyUI.getSidebarBadge() : { title: tr('babyNavLockedTitle') };
+      els.mobileStageLabel.textContent = tr('babyMobileStage');
+      els.mobileTopicLabel.textContent = badge.title;
+      document.title = `${badge.title} · ${tr('brandTitle')}`;
+      if (window.JoyUI) window.JoyUI.renderView(els.article);
+    } else {
+      const stage = findStage(state.stageId);
+      const topic = findTopic(stage, state.topicId);
+      if (stage && topic) renderArticle(stage, topic);
+    }
+    if (els.searchInput.value.trim()) {
+      renderSearch(els.searchInput.value);
+    }
+  }
+
+  function switchLanguage(lang) {
+    if (!window.HandbookI18n) return;
+    window.HandbookI18n.setLang(lang);
+    rerenderCurrentView();
+  }
+
   // Search
   function getSearchableCorpus(topic) {
     const parts = [topic.title, topic.tldr];
     if (topic.myths) {
-      for (const m of topic.myths) {
-        parts.push(m.myth, m.fact);
-      }
+      for (const m of topic.myths) parts.push(m.myth, m.fact);
     }
     if (topic.metrics) {
-      for (const m of topic.metrics) {
-        parts.push(m.label, m.value);
-      }
+      for (const m of topic.metrics) parts.push(m.label, m.value);
     }
     if (topic.sections) {
-      for (const sec of topic.sections) {
-        parts.push(sec.heading, ...sec.items);
-      }
+      for (const sec of topic.sections) parts.push(sec.heading, ...sec.items);
     }
     if (topic.preview) parts.push(topic.preview);
     if (topic.redFlags) parts.push(...topic.redFlags);
@@ -574,7 +710,7 @@
     const qLower = query.toLowerCase();
     const matches = [];
 
-    for (const stage of STAGES) {
+    for (const stage of getStages()) {
       for (const topic of stage.topics) {
         if (topic.isMythIndex) continue;
         const parts = getSearchableCorpus(topic);
@@ -599,12 +735,12 @@
     els.searchResults.hidden = false;
 
     if (matches.length === 0) {
-      els.searchResults.innerHTML = `<div class="search-meta">"${escapeHtml(query)}"에 대한 검색 결과가 없습니다.</div>`;
+      els.searchResults.innerHTML = `<div class="search-meta">${escapeHtml(tr('searchEmpty', { q: query }))}</div>`;
       return;
     }
 
     els.searchResults.innerHTML = `
-      <div class="search-meta">검색 결과 ${matches.length}건</div>
+      <div class="search-meta">${escapeHtml(tr('searchCount', { n: matches.length }))}</div>
       ${matches.map((m) => `
         <button
           type="button"
@@ -626,7 +762,6 @@
     els.navContainer.hidden = false;
   }
 
-  // Mobile drawer
   function openDrawer(focusSearch = false) {
     els.sidebar.classList.add('open');
     els.backdrop.hidden = false;
@@ -640,7 +775,20 @@
     els.backdrop.hidden = true;
   }
 
-  // Event Delegation
+  // Event Listeners
+  document.querySelectorAll('[data-set-lang]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      switchLanguage(btn.dataset.setLang);
+    });
+  });
+
+  if (els.mobileLangBtn) {
+    els.mobileLangBtn.addEventListener('click', () => {
+      const nextLang = window.HandbookI18n && window.HandbookI18n.getLang() === 'ko' ? 'en' : 'ko';
+      switchLanguage(nextLang);
+    });
+  }
+
   if (els.joyNavBtn) {
     els.joyNavBtn.addEventListener('click', () => {
       navigateJoy();
@@ -671,6 +819,12 @@
   });
 
   els.article.addEventListener('click', (e) => {
+    const homeBtn = e.target.closest('[data-go-home]');
+    if (homeBtn) {
+      navigateHome();
+      return;
+    }
+
     const openJoyBtn = e.target.closest('[data-open-joy]');
     if (openJoyBtn) {
       navigateJoy();
@@ -746,14 +900,11 @@
   if (window.JoyUI) {
     window.JoyUI.init({
       onStateChange() {
-        renderSidebar();
-        if (state.view === 'topic') {
-          const stage = findStage(state.stageId);
-          const topic = findTopic(stage, state.topicId);
-          if (stage && topic) renderArticle(stage, topic);
-        } else if (state.view === 'joy') {
-          window.JoyUI.renderView(els.article);
+        if (state.view === 'home' && window.JoyUI.getCurrentStageId) {
+          const cur = window.JoyUI.getCurrentStageId();
+          if (cur) state.stageId = cur;
         }
+        rerenderCurrentView();
       },
       onJumpTopic(stageId, topicId) {
         navigate(stageId, topicId);

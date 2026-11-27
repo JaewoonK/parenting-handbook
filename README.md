@@ -6,8 +6,8 @@
 - 에이전트 지침: [AGENTS.md](./AGENTS.md)
 
 ## 구조
-- `index.html`, `styles.css`, `app.js` — 메인 핸드북 UI 및 라우팅
-- `data/stage-*.js` — 시기별 일반 육아 가이드 데이터
+- `index.html`, `styles.css`, `app.js`, `i18n.js` — 메인 목차/핸드북 UI, 한/영 전환 및 라우팅
+- `data/stage-*.js`, `data/en/stage-*.js` — 시기별 일반 육아 가이드 데이터 (한국어 / English)
 - `baby-crypto.js`, `baby-sync.js`, `baby-ai.js`, `baby-ui.js` — 맞춤 기록·음성 받아쓰기·AI 정리 모듈
 
 ## 로컬 실행

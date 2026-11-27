@@ -59,10 +59,14 @@
     return `${mm}/${dd} ${hh}:${min}`;
   }
 
+  function tr(key, vars) {
+    return window.HandbookI18n ? window.HandbookI18n.t(key, vars) : key;
+  }
+
   function findTopicTitle(topicKey) {
     if (!topicKey || !topicKey.includes('/')) return null;
     const [stageId, topicId] = topicKey.split('/');
-    const stages = window.PARENTING_STAGES || [];
+    const stages = window.HandbookI18n ? window.HandbookI18n.getStages() : (window.PARENTING_STAGES || []);
     const stage = stages.find((s) => s.id === stageId);
     if (!stage) return null;
     const topic = stage.topics.find((t) => t.id === topicId);
@@ -71,18 +75,50 @@
   }
 
   function getBabyName() {
-    return (joyState.data && joyState.data.baby && joyState.data.baby.name) || '우리 아기';
+    const fallback = window.HandbookI18n && window.HandbookI18n.getLang() === 'en' ? 'My Baby' : '우리 아기';
+    return (joyState.data && joyState.data.baby && joyState.data.baby.name) || fallback;
+  }
+
+  function getCurrentStageId() {
+    if (!joyState.unlocked || !joyState.data || !joyState.data.baby || !joyState.data.baby.birthDate) {
+      return null;
+    }
+    const age = window.JoyAI.calcBabyAge(joyState.data.baby.birthDate);
+    if (!age || age.days < 0) return '0-1m';
+    if (age.days < 35) return '0-1m';
+    if (age.days < 120) return '1-3m';
+    if (age.days < 210) return '4-6m';
+    return '7-12m';
+  }
+
+  function getHomeSummary() {
+    if (!joyState.unlocked || !joyState.data) {
+      return { unlocked: false, stageId: null };
+    }
+    const baby = joyState.data.baby || {};
+    const age = window.JoyAI.calcBabyAge(baby.birthDate);
+    const syn = joyState.data.synthesis;
+    const firstUpcoming = syn && Array.isArray(syn.upcoming) && syn.upcoming[0] ? syn.upcoming[0] : null;
+    return {
+      unlocked: true,
+      name: getBabyName(),
+      ageLabel: age ? age.label : '',
+      days: age ? age.days : null,
+      stageId: getCurrentStageId(),
+      nextUpcoming: firstUpcoming ? `${firstUpcoming.timing ? firstUpcoming.timing + ' · ' : ''}${firstUpcoming.title}` : ''
+    };
   }
 
   function getSidebarBadge() {
     if (!joyState.unlocked || !joyState.data) {
-      return { title: '우리 아기 맞춤', sub: '잠김 🔒', unlocked: false };
+      return { title: tr('babyNavLockedTitle'), sub: tr('babyNavLockedSub'), unlocked: false };
     }
     const name = getBabyName();
     const age = window.JoyAI.calcBabyAge(joyState.data.baby && joyState.data.baby.birthDate);
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
     return {
-      title: `${name} 맞춤`,
-      sub: age ? (age.days >= 0 ? `D+${age.days}` : `D${age.days}`) : '열림',
+      title: `${name}${tr('babyNavUnlockedSuffix')}`,
+      sub: age ? (age.days >= 0 ? (isEn ? `D+${age.days}` : `D+${age.days}`) : `D${age.days}`) : (isEn ? 'Open' : '열림'),
       unlocked: true
     };
   }
@@ -275,7 +311,7 @@
     try {
       const { synthesis, usage } = await window.JoyAI.synthesizeJoyGuide(
         joyState.data,
-        window.PARENTING_STAGES || [],
+        window.HandbookI18n ? window.HandbookI18n.getStages() : (window.PARENTING_STAGES || []),
         joyState.config
       );
       joyState.data.synthesis = synthesis;
@@ -365,18 +401,21 @@
 
     return `
       <div class="article-meta-bar">
-        <div class="breadcrumb">우리 아기 맞춤 공간 · 비공개 암호화</div>
+        <div class="breadcrumb">
+          <button type="button" class="breadcrumb-link" data-go-home="1">${escapeHtml(tr('backToHome'))}</button>
+          <span>${escapeHtml(tr('babyLockedCrumb'))}</span>
+        </div>
       </div>
 
-      <h1 class="article-title">우리 아기 맞춤 핸드북</h1>
+      <h1 class="article-title">${escapeHtml(tr('babyLockedTitle'))}</h1>
       <div class="tldr-box">
-        <span class="tldr-label">보호</span>생년월일·체중·관찰 메모는 가족 비밀번호로 암호화되어 별도 비공개 저장소에만 보관됩니다.
+        <span class="tldr-label">${escapeHtml(tr('babyLockedProt'))}</span>${escapeHtml(tr('babyLockedTldr'))}
       </div>
 
       <div class="filter-row" role="tablist">
-        <button type="button" class="filter-pill ${mode === 'unlock' ? 'active' : ''}" data-joy-mode="unlock">비밀번호로 열기</button>
-        <button type="button" class="filter-pill ${mode === 'setup' ? 'active' : ''}" data-joy-mode="setup">처음 시작하기</button>
-        <button type="button" class="filter-pill ${mode === 'pair' ? 'active' : ''}" data-joy-mode="pair">가족 기기 연결</button>
+        <button type="button" class="filter-pill ${mode === 'unlock' ? 'active' : ''}" data-joy-mode="unlock">${escapeHtml(tr('tabUnlock'))}</button>
+        <button type="button" class="filter-pill ${mode === 'setup' ? 'active' : ''}" data-joy-mode="setup">${escapeHtml(tr('tabSetup'))}</button>
+        <button type="button" class="filter-pill ${mode === 'pair' ? 'active' : ''}" data-joy-mode="pair">${escapeHtml(tr('tabPair'))}</button>
       </div>
 
       ${joyState.statusError ? `<div class="joy-error">${escapeHtml(joyState.statusError)}</div>` : ''}
@@ -384,25 +423,25 @@
       ${mode === 'unlock' ? `
         <form id="joy-unlock-form" class="joy-card">
           <div class="joy-field">
-            <label for="joy-unlock-pw">가족 비밀번호</label>
-            <input id="joy-unlock-pw" type="password" autocomplete="current-password" placeholder="가족이 정한 비밀번호 입력" required />
+            <label for="joy-unlock-pw">${escapeHtml(tr('familyPw'))}</label>
+            <input id="joy-unlock-pw" type="password" autocomplete="current-password" placeholder="${escapeHtml(tr('familyPwPh'))}" required />
           </div>
           <div class="joy-grid-2">
             <div class="joy-field">
-              <label for="joy-unlock-repo">비공개 저장소 (선택 · 새 기기일 때)</label>
+              <label for="joy-unlock-repo">${escapeHtml(tr('privateRepoOpt'))}</label>
               <input id="joy-unlock-repo" type="text" autocomplete="off" spellcheck="false" value="${escapeHtml(cfg.githubRepo)}" placeholder="owner/private-repo" />
             </div>
             <div class="joy-field">
-              <label for="joy-unlock-token">GitHub 토큰 (선택 · 교체 시 입력)</label>
-              <input id="joy-unlock-token" type="text" autocomplete="off" spellcheck="false" value="" placeholder="github_pat_... (저장돼 있으면 비워두세요)" />
+              <label for="joy-unlock-token">${escapeHtml(tr('ghTokenOpt'))}</label>
+              <input id="joy-unlock-token" type="text" autocomplete="off" spellcheck="false" value="" placeholder="${escapeHtml(tr('ghTokenOptPh'))}" />
             </div>
           </div>
           <div class="joy-form-actions">
             <button type="submit" class="joy-primary-btn" ${joyState.loading ? 'disabled' : ''}>
-              ${joyState.loading ? '여는 중…' : '열기'}
+              ${joyState.loading ? escapeHtml(tr('opening')) : escapeHtml(tr('openBtn'))}
             </button>
           </div>
-          <p class="joy-hint">이미 저장된 기록을 불러올 때는 여기서 여시면 됩니다. 배우자 기기는 <strong>가족 기기 연결</strong>을 사용하세요.</p>
+          <p class="joy-hint">${tr('unlockHint')}</p>
         </form>
       ` : ''}
 
@@ -618,16 +657,16 @@
     return `
       <div class="article-meta-bar">
         <div class="breadcrumb">
-          ${escapeHtml(babyName)} 맞춤 핸드북${age ? ` · ${escapeHtml(age.label)}` : ''}
-          ${joyState.config.githubToken && joyState.config.githubRepo ? '' : ' · (로컬 모드)'}
+          <button type="button" class="breadcrumb-link" data-go-home="1">${escapeHtml(tr('backToHome'))}</button>
+          <span>${escapeHtml(babyName)}${age ? ` · ${escapeHtml(age.label)}` : ''}${joyState.config.githubToken && joyState.config.githubRepo ? '' : escapeHtml(tr('localModeTag'))}</span>
         </div>
         <div class="article-actions">
           <button type="button" id="joy-run-synthesis" class="action-btn is-active" ${joyState.synthesizing ? 'disabled' : ''}>
-            ${joyState.synthesizing ? '정리 중…' : '맞춤 정리 업데이트'}
+            ${joyState.synthesizing ? escapeHtml(tr('updatingGuide')) : escapeHtml(tr('updateGuide'))}
           </button>
-          <button type="button" id="joy-refresh" class="action-btn" ${joyState.loading ? 'disabled' : ''}>새로고침</button>
-          <button type="button" id="joy-toggle-settings" class="action-btn ${joyState.showSettings ? 'is-active' : ''}">설정</button>
-          <button type="button" id="joy-lock" class="action-btn">잠금</button>
+          <button type="button" id="joy-refresh" class="action-btn" ${joyState.loading ? 'disabled' : ''}>${escapeHtml(tr('refresh'))}</button>
+          <button type="button" id="joy-toggle-settings" class="action-btn ${joyState.showSettings ? 'is-active' : ''}">${escapeHtml(tr('settings'))}</button>
+          <button type="button" id="joy-lock" class="action-btn">${escapeHtml(tr('lock'))}</button>
         </div>
       </div>
 
@@ -640,13 +679,13 @@
       ${updatePrompt && !joyState.synthesizing ? `
         <div class="joy-banner">
           <span>${escapeHtml(updatePrompt)}</span>
-          <button type="button" id="joy-banner-sync" class="joy-banner-btn">지금 업데이트</button>
+          <button type="button" id="joy-banner-sync" class="joy-banner-btn">${escapeHtml(tr('bannerUpdateBtn'))}</button>
         </div>
       ` : ''}
 
       <!-- Block 1: Voice + Text Quick Note Composer -->
       <section class="block">
-        <h2 class="block-heading">빠른 기록 남기기 (음성 · 텍스트)</h2>
+        <h2 class="block-heading">${escapeHtml(tr('composerHeading'))}</h2>
         <div class="joy-card">
           <div class="joy-composer-top">
             <button
@@ -656,16 +695,16 @@
               ${joyState.transcribing ? 'disabled' : ''}
             >
               ${joyState.recording
-                ? `■ 녹음 종료 (<span id="joy-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
+                ? `${escapeHtml(tr('voiceStop'))} (<span id="joy-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
                 : joyState.transcribing
-                  ? '음성 받아쓰는 중…'
-                  : '● 말해서 받아쓰기'}
+                  ? escapeHtml(tr('voiceTranscribing'))
+                  : escapeHtml(tr('voiceStart'))}
             </button>
-            ${joyState.recording ? `<button type="button" id="joy-voice-cancel" class="action-btn">취소</button>` : ''}
+            ${joyState.recording ? `<button type="button" id="joy-voice-cancel" class="action-btn">${escapeHtml(tr('cancel'))}</button>` : ''}
 
-            <div class="joy-author-switch" role="group" aria-label="작성자">
-              <button type="button" class="joy-pill-sm ${joyState.config.author === '아빠' ? 'active' : ''}" data-set-author="아빠">아빠</button>
-              <button type="button" class="joy-pill-sm ${joyState.config.author === '엄마' ? 'active' : ''}" data-set-author="엄마">엄마</button>
+            <div class="joy-author-switch" role="group" aria-label="Author">
+              <button type="button" class="joy-pill-sm ${joyState.config.author === '아빠' ? 'active' : ''}" data-set-author="아빠">${escapeHtml(tr('authorDad'))}</button>
+              <button type="button" class="joy-pill-sm ${joyState.config.author === '엄마' ? 'active' : ''}" data-set-author="엄마">${escapeHtml(tr('authorMom'))}</button>
             </div>
           </div>
 
@@ -673,13 +712,13 @@
             id="joy-draft-input"
             class="joy-textarea"
             rows="3"
-            placeholder="말로 받아쓰거나 한두 줄로 편하게 적으세요. (예: 오늘 체중 3.8kg. 밤 9시 수유 후 트림 안 돼서 게워냄. 38도 목욕 엄청 좋아함)"
+            placeholder="${escapeHtml(tr('draftPh'))}"
           >${escapeHtml(joyState.draftText)}</textarea>
 
           <div class="joy-composer-bottom">
-            <span class="joy-hint" style="margin:0">기록은 자동 삭제되지 않고 영구 누적됩니다.</span>
+            <span class="joy-hint" style="margin:0">${escapeHtml(tr('archiveNoteHint'))}</span>
             <button type="button" id="joy-save-note" class="joy-primary-btn" ${joyState.saving || joyState.transcribing ? 'disabled' : ''}>
-              ${joyState.saving ? '저장 중…' : '기록 저장'}
+              ${joyState.saving ? escapeHtml(tr('saving')) : escapeHtml(tr('saveNote'))}
             </button>
           </div>
         </div>
@@ -689,17 +728,17 @@
       ${syn ? `
         ${syn.upcoming && syn.upcoming.length > 0 ? `
           <section class="block">
-            <h2 class="block-heading">곧 다가올 변화 · 미리 볼 일정</h2>
+            <h2 class="block-heading">${escapeHtml(tr('upcomingHeading'))}</h2>
             <div class="myth-list">
               ${syn.upcoming.map((item) => {
                 const ref = findTopicTitle(item.relatedTopic);
                 return `
                   <div class="preview-box">
-                    <div class="preview-label">${escapeHtml(item.timing || '예정')} · ${escapeHtml(item.title)}</div>
+                    <div class="preview-label">${escapeHtml(item.timing || '')}${item.timing ? ' · ' : ''}${escapeHtml(item.title)}</div>
                     <div>${escapeHtml(item.detail)}</div>
                     ${ref ? `
                       <button type="button" class="myth-source-link" data-joy-jump="${escapeHtml(ref.stageId)}/${escapeHtml(ref.topicId)}">
-                        미리 공부하기: ${escapeHtml(ref.label)} →
+                        ${escapeHtml(tr('studyAhead'))}: ${escapeHtml(ref.label)} →
                       </button>
                     ` : ''}
                   </div>
@@ -709,7 +748,7 @@
           </section>
         ` : ''}
 
-        <!-- Block 3: Merged Personalized Action Points (Traits + Focus, No Duplication) -->
+        <!-- Block 3: Merged Personalized Action Points -->
         ${(() => {
           const points = Array.isArray(syn.actionPoints) && syn.actionPoints.length > 0
             ? syn.actionPoints
@@ -719,7 +758,7 @@
           if (points.length === 0) return '';
           return `
             <section class="block">
-              <h2 class="block-heading">${escapeHtml(babyName)} 맞춤 포인트</h2>
+              <h2 class="block-heading">${escapeHtml(babyName)}${escapeHtml(tr('pointsHeadingSuffix'))}</h2>
               <div class="myth-list">
                 ${points.map((item) => {
                   const ref = findTopicTitle(item.relatedTopic);
@@ -729,7 +768,7 @@
                       <div class="fact-text">${escapeHtml(item.detail)}</div>
                       ${ref ? `
                         <button type="button" class="myth-source-link" data-joy-jump="${escapeHtml(ref.stageId)}/${escapeHtml(ref.topicId)}">
-                          관련 가이드: ${escapeHtml(ref.label)} →
+                          ${escapeHtml(tr('relatedGuide'))}: ${escapeHtml(ref.label)} →
                         </button>
                       ` : ''}
                     </div>
@@ -737,9 +776,9 @@
                 }).join('')}
               </div>
               <div class="joy-meta-foot">
-                마지막 정리: ${escapeHtml(formatDateTime(syn.generatedAt))}
+                ${escapeHtml(tr('lastUpdated'))}: ${escapeHtml(formatDateTime(syn.generatedAt))}
                 ${syn.modelUsed ? ` · ${escapeHtml(syn.modelUsed)}` : ''}
-                ${syn.usage ? ` · 토큰 ${syn.usage.inputTokens.toLocaleString()}/${syn.usage.outputTokens.toLocaleString()}` : ''}
+                ${syn.usage ? ` · ${escapeHtml(tr('tokensLabel'))} ${syn.usage.inputTokens.toLocaleString()}/${syn.usage.outputTokens.toLocaleString()}` : ''}
               </div>
             </section>
           `;
@@ -747,7 +786,7 @@
       ` : `
         <section class="block">
           <div class="joy-card">
-            <p class="joy-hint" style="margin:0">아직 맞춤 정리가 없습니다. 기록을 남긴 뒤 상단의 <strong>맞춤 정리 업데이트</strong>를 누르면 다가올 변화와 ${escapeHtml(babyName)} 맞춤 포인트가 채워집니다.</p>
+            <p class="joy-hint" style="margin:0">${tr('emptySynthHint')}</p>
           </div>
         </section>
       `}
@@ -755,19 +794,19 @@
       <!-- Block 3: Permanent Cumulative Notes Archive -->
       <section class="block">
         <div class="joy-archive-head">
-          <h2 class="block-heading" style="margin:0;border:none;padding:0">누적 기록 (${allNotes.length}건 · 영구 보관)</h2>
+          <h2 class="block-heading" style="margin:0;border:none;padding:0">${escapeHtml(tr('archiveHeading', { n: allNotes.length }))}</h2>
           <input
             id="joy-notes-search"
             class="joy-mini-search"
             type="search"
             value="${escapeHtml(joyState.notesQuery)}"
-            placeholder="과거 기록 검색…"
+            placeholder="${escapeHtml(tr('archiveSearchPh'))}"
           />
         </div>
         <div class="nav-divider" style="margin:8px 0 12px"></div>
 
         ${visibleNotes.length === 0 ? `
-          <p class="joy-hint">${q ? '검색과 일치하는 기록이 없습니다.' : '아직 작성된 기록이 없습니다. 위에서 첫 기록을 남겨보세요.'}</p>
+          <p class="joy-hint">${escapeHtml(q ? tr('archiveNoMatch') : tr('archiveEmpty'))}</p>
         ` : `
           <div class="myth-list">
             ${visibleNotes.map((note) => {
@@ -780,8 +819,8 @@
                   <div class="myth-card">
                     <textarea id="joy-edit-textarea" class="joy-textarea" rows="3">${escapeHtml(note.text)}</textarea>
                     <div class="joy-form-actions" style="margin-top:8px">
-                      <button type="button" class="joy-primary-btn" data-save-edit="${escapeHtml(note.id)}">수정 저장</button>
-                      <button type="button" class="action-btn" data-cancel-edit="1">취소</button>
+                      <button type="button" class="joy-primary-btn" data-save-edit="${escapeHtml(note.id)}">${escapeHtml(tr('saveEditBtn'))}</button>
+                      <button type="button" class="action-btn" data-cancel-edit="1">${escapeHtml(tr('cancel'))}</button>
                     </div>
                   </div>
                 `;
@@ -793,13 +832,13 @@
                     <div class="joy-note-meta">
                       <span>${escapeHtml(formatDateTime(note.createdAt))}</span>
                       ${noteAge && noteAge.days >= 0 ? `<span class="joy-tag">D+${noteAge.days}</span>` : ''}
-                      <span class="joy-tag">${escapeHtml(note.author || '부모')}</span>
-                      ${note.source === 'voice' ? `<span class="joy-tag joy-tag-voice">음성</span>` : ''}
-                      ${note.updatedAt && note.updatedAt !== note.createdAt ? `<span class="joy-edited">수정됨</span>` : ''}
+                      <span class="joy-tag">${escapeHtml(note.author || '')}</span>
+                      ${note.source === 'voice' ? `<span class="joy-tag joy-tag-voice">${escapeHtml(tr('voiceBadge'))}</span>` : ''}
+                      ${note.updatedAt && note.updatedAt !== note.createdAt ? `<span class="joy-edited">${escapeHtml(tr('editedBadge'))}</span>` : ''}
                     </div>
                     <div class="joy-note-actions">
-                      <button type="button" class="joy-text-btn" data-edit-note="${escapeHtml(note.id)}">수정</button>
-                      <button type="button" class="joy-text-btn joy-text-danger" data-delete-note="${escapeHtml(note.id)}">삭제</button>
+                      <button type="button" class="joy-text-btn" data-edit-note="${escapeHtml(note.id)}">${escapeHtml(tr('editBtn'))}</button>
+                      <button type="button" class="joy-text-btn joy-text-danger" data-delete-note="${escapeHtml(note.id)}">${escapeHtml(tr('deleteBtn'))}</button>
                     </div>
                   </div>
                   <div class="joy-note-body">${escapeHtml(note.text).replace(/\n/g, '<br>')}</div>
@@ -810,7 +849,7 @@
 
           ${remainingCount > 0 ? `
             <div style="margin-top:12px;text-align:center">
-              <button type="button" id="joy-load-more" class="action-btn">이전 기록 더 보기 (${remainingCount}건 남음)</button>
+              <button type="button" id="joy-load-more" class="action-btn">${escapeHtml(tr('loadMoreNotes', { n: remainingCount }))}</button>
             </div>
           ` : ''}
         `}
@@ -1195,6 +1234,8 @@
     init,
     renderView,
     getBabyName,
+    getCurrentStageId,
+    getHomeSummary,
     getSidebarBadge,
     getTopicNote
   };

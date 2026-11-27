@@ -18,14 +18,18 @@
     const today = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate());
     const diffMs = today.getTime() - birth.getTime();
     const days = Math.floor(diffMs / 86400000);
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
     if (days < 0) {
-      return { days, label: `출산 예정 D${days}`, weeks: 0, months: 0 };
+      return { days, label: isEn ? `Due in ${Math.abs(days)}d` : `출산 예정 D${days}`, weeks: 0, months: 0 };
     }
     const weeks = Math.floor(days / 7);
     const remDays = days % 7;
     const months = Math.floor(days / 30.4375);
-    const label =
-      days < 100
+    const label = isEn
+      ? days < 100
+        ? `Day ${days} (${weeks}w ${remDays}d)`
+        : `Day ${days} (~${months} mo)`
+      : days < 100
         ? `생후 D+${days} (${weeks}주 ${remDays}일)`
         : `생후 D+${days} (약 ${months}개월)`;
     return { days, weeks, remDays, months, label };
@@ -297,9 +301,13 @@
       .join('\n');
 
     const catalog = buildTopicCatalog(allStages).join('\n');
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
+    const langInstruction = isEn
+      ? 'Write all JSON string values in concise, natural English.'
+      : '모든 JSON 텍스트 값은 자연스럽고 간결한 한국어로 작성하세요.';
 
     const prompt = `당신은 미국소아과학회(AAP), CDC, FDA, WHO 가이드라인에 기반해 미국에서 아이를 키우는 부모에게 실용적이고 간결하게 조언하는 육아 핸드북 에이전트입니다.
-아래 아기 기본 정보와 부모가 누적 작성한 기록을 바탕으로, **현재 시점의 맞춤형 육아 정리**를 한국어 JSON으로 작성해 주세요. (예방접종·정기검진(Well-child visit)·응급번호(911, Poison Control)·일반의약품(Infant Tylenol/Motrin 등)은 미국 기준을 따르며, 한국 전용 제도·BCG·일본뇌염 등은 언급하지 마세요.)
+아래 아기 기본 정보와 부모가 누적 작성한 기록을 바탕으로, **현재 시점의 맞춤형 육아 정리**를 JSON으로 작성해 주세요. ${langInstruction} (예방접종·정기검진(Well-child visit)·응급번호(911, Poison Control)·일반의약품(Infant Tylenol/Motrin 등)은 미국 기준을 따르며, 한국 전용 제도·BCG·일본뇌염 등은 언급하지 마세요.)
 
 [오늘 날짜]
 ${todayStr}
