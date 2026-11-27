@@ -169,9 +169,11 @@
         if (res.ok) {
           const json = await res.json();
           const decoded = decodeGithubBase64(json.content);
+          const payload = JSON.parse(decoded);
+          saveLocalEncCache(payload);
           return {
             exists: true,
-            payload: JSON.parse(decoded),
+            payload,
             sha: json.sha,
             source: 'github-api'
           };

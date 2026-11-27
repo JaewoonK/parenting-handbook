@@ -22,7 +22,8 @@
     synthesizing: false,
     saving: false,
     availableModels: [],
-    statusError: ''
+    statusError: '',
+    lastAutoSyncAt: 0
   };
 
   let hooks = {
@@ -130,6 +131,7 @@
         const decrypted = await window.JoyCrypto.decryptJson(remote.payload, joyState.config.passphrase);
         joyState.data = decrypted;
         joyState.unlocked = true;
+        joyState.lastAutoSyncAt = Date.now();
         if (remote.remoteWarning) {
           joyState.statusError = remote.remoteWarning;
         }
@@ -137,6 +139,33 @@
       }
     } catch {
       // Wait for manual unlock
+    }
+
+    // Silent background refresh when returning to an already-open tab on any device
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!joyState.unlocked || !joyState.config.githubToken || !joyState.config.githubRepo) return;
+      if (joyState.saving || joyState.synthesizing || joyState.recording || joyState.editingNoteId || joyState.showSettings || joyState.draftText.trim()) return;
+      if (Date.now() - joyState.lastAutoSyncAt < 30000) return;
+      silentRefreshFromRemote();
+    });
+  }
+
+  async function silentRefreshFromRemote() {
+    joyState.lastAutoSyncAt = Date.now();
+    try {
+      const remote = await window.JoySync.fetchRemoteEncrypted(joyState.config);
+      if (remote.exists && remote.payload && remote.source === 'github-api') {
+        const decrypted = await window.JoyCrypto.decryptJson(remote.payload, joyState.config.passphrase);
+        const curTs = new Date((joyState.data && joyState.data.updatedAt) || 0).getTime();
+        const remTs = new Date(decrypted.updatedAt || 0).getTime();
+        if (remTs > curTs) {
+          joyState.data = window.JoySync.mergeJoyData(joyState.data, decrypted);
+          hooks.onStateChange();
+        }
+      }
+    } catch {
+      // Silent background refresh ignores transient network errors
     }
   }
 
@@ -445,7 +474,7 @@
 
       ${mode === 'pair' ? `
         <form id="joy-pair-form" class="joy-card">
-          <p class="joy-hint" style="margin-top:0">먼저 설정한 기기의 <strong>설정 → 가족 기기 연결 코드 복사</strong>에서 받은 코드를 붙여넣으면, API 키와 동기화 설정이 한 번에 연결됩니다.</p>
+          <p class="joy-hint" style="margin-top:0">먼저 설정한 기기의 <strong>설정 → 가족 기기 연결 코드 복사</strong>에서 받은 코드를 붙여넣으면, 내 다른 기기(폰·데스크톱)나 배우자 기기에서도 API 키·비공개 저장소·토큰이 한 번에 연결됩니다.</p>
           <div class="joy-field">
             <label for="pair-code">가족 기기 연결 코드</label>
             <textarea id="pair-code" rows="3" placeholder="BABYCFG:..." required></textarea>

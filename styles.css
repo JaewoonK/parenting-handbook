@@ -247,10 +247,6 @@ input {
   font-weight: 600;
 }
 
-.stage-btn[data-stage="ref"] {
-  grid-column: 1 / -1;
-}
-
 .nav-divider {
   height: 1px;
   background: var(--border);
