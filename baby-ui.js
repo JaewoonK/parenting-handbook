@@ -910,6 +910,11 @@
           };
           window.JoySync.saveDeviceConfig(joyState.config);
           await unlockWithPassphrase(pw);
+          if (joyState.unlocked) {
+            const aiStatus = joyState.config.apiKey ? 'AI 키 ✓' : 'AI 키 없음';
+            const ghStatus = joyState.config.githubToken && joyState.config.githubRepo ? '동기화 ✓' : '로컬 전용';
+            hooks.showToast(`기기 연결 완료 (${ghStatus} · ${aiStatus})`);
+          }
         } catch (err) {
           joyState.loading = false;
           joyState.statusError = err.message || '연결 코드 복호화에 실패했습니다.';
@@ -1077,16 +1082,26 @@
     if (copyPairingBtn) {
       copyPairingBtn.addEventListener('click', async () => {
         try {
+          const readVal = (sel, fallback) => {
+            const el = container.querySelector(sel);
+            return el ? el.value.trim() : (fallback || '');
+          };
           const payload = {
-            provider: joyState.config.provider,
-            apiKey: joyState.config.apiKey,
-            sttModel: joyState.config.sttModel,
-            agentModel: joyState.config.agentModel,
-            githubToken: joyState.config.githubToken,
-            githubRepo: joyState.config.githubRepo
+            provider: readVal('#cfg-provider', joyState.config.provider) || 'gemini',
+            apiKey: readVal('#cfg-apikey', joyState.config.apiKey),
+            sttModel: readVal('#cfg-stt-model', joyState.config.sttModel) || 'gemini-3.8-flash',
+            agentModel: readVal('#cfg-agent-model', joyState.config.agentModel) || 'gemini-3.8-flash',
+            githubToken: readVal('#cfg-gh-token', joyState.config.githubToken),
+            githubRepo: readVal('#cfg-gh-repo', joyState.config.githubRepo)
           };
           const code = await window.JoyCrypto.encodePairingCode(payload, joyState.config.passphrase);
-          hooks.copyText(code, '가족 기기 연결 코드를 복사했습니다 (카톡으로 공유 후 가족 비밀번호로 해제)');
+          if (!payload.apiKey) {
+            hooks.copyText(code, '코드 복사됨 (주의: AI API 키가 비어 있어 음성·AI 정리는 미포함)');
+          } else if (!payload.githubToken || !payload.githubRepo) {
+            hooks.copyText(code, '코드 복사됨 (주의: GitHub 저장소/토큰이 비어 있음)');
+          } else {
+            hooks.copyText(code, '연결 코드 복사 완료 (동기화 ✓ · AI 키 ✓)');
+          }
         } catch (err) {
           joyState.statusError = err.message || '연결 코드 생성 실패';
           renderView(container);
