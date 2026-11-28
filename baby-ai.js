@@ -178,7 +178,11 @@
   function extractGeminiText(json) {
     const parts = json && json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts;
     if (!Array.isArray(parts)) return '';
-    return parts.map((p) => p.text || '').join('').trim();
+    return parts
+      .filter((p) => !p.thought && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('')
+      .trim();
   }
 
   function extractGeminiUsage(json) {
@@ -186,7 +190,7 @@
     if (!u) return null;
     return {
       inputTokens: u.promptTokenCount || 0,
-      outputTokens: u.candidatesTokenCount || 0
+      outputTokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)
     };
   }
 
@@ -554,7 +558,7 @@ ${langRule}
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: {
             temperature: 0.3,
-            maxOutputTokens: 1200
+            maxOutputTokens: 8192
           }
         };
         if (withSearchTool) {
@@ -606,8 +610,17 @@ ${langRule}
       result = await callWithOrder(false);
     }
 
-    const text = extractGeminiText(result.json);
-    if (!text) throw new Error('답변을 생성하지 못했습니다. 다시 시도해 주세요.');
+    let text = extractGeminiText(result.json);
+    if (!text && result.usedSearch) {
+      // Retry once without search tool if search-grounded response returned empty text
+      result = await callWithOrder(false);
+      text = extractGeminiText(result.json);
+    }
+    if (!text) {
+      const cand = result.json && result.json.candidates && result.json.candidates[0];
+      const reason = (cand && cand.finishReason) || (result.json && result.json.promptFeedback && result.json.promptFeedback.blockReason) || 'EMPTY';
+      throw new Error(`답변을 생성하지 못했습니다 (${result.modelUsed}, ${reason}). 다시 시도해 주세요.`);
+    }
     const sources = result.usedSearch ? extractGroundingSources(result.json) : [];
     const usage = extractGeminiUsage(result.json);
 
