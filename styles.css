@@ -957,6 +957,111 @@ input {
   -webkit-text-security: disc;
 }
 
+/* Quick Ask AI */
+.joy-ask-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.joy-ask-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.action-btn.is-recording-sm {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.joy-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.joy-check-label input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.joy-ask-answer {
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid var(--border);
+}
+
+.joy-ask-answer-body {
+  font-size: 14.3px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.joy-ask-p {
+  margin: 0 0 8px;
+}
+
+.joy-ask-p:last-child {
+  margin-bottom: 0;
+}
+
+.joy-ask-list {
+  margin: 4px 0 8px;
+}
+
+.joy-ask-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.joy-ask-sources-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.joy-source-pill {
+  font-size: 11.5px;
+  color: var(--accent);
+  background: var(--accent-bg);
+  padding: 2px 8px;
+  border-radius: 999px;
+  max-width: 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-source-pill:hover {
+  text-decoration: underline;
+}
+
+.joy-ask-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
 .joy-form-actions {
   display: flex;
   flex-wrap: wrap;

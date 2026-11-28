@@ -16,11 +16,17 @@
     draftText: '',
     draftSource: 'text',
     recording: false,
+    recordingTarget: 'note', // 'note' | 'ask'
     recordingSec: 0,
     recorderHandle: null,
     transcribing: false,
     synthesizing: false,
     saving: false,
+    askDraft: '',
+    askUseSearch: true,
+    asking: false,
+    askResult: null,
+    askError: '',
     availableModels: [],
     statusError: '',
     lastAutoSyncAt: 0
@@ -181,7 +187,7 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
       if (!joyState.unlocked || !joyState.config.githubToken || !joyState.config.githubRepo) return;
-      if (joyState.saving || joyState.synthesizing || joyState.recording || joyState.editingNoteId || joyState.showSettings || joyState.draftText.trim()) return;
+      if (joyState.saving || joyState.synthesizing || joyState.asking || joyState.recording || joyState.editingNoteId || joyState.showSettings || joyState.draftText.trim() || joyState.askDraft.trim()) return;
       if (Date.now() - joyState.lastAutoSyncAt < 30000) return;
       silentRefreshFromRemote();
     });
@@ -327,7 +333,77 @@
     }
   }
 
-  async function toggleVoiceRecording() {
+  function formatAnswerHtml(rawText) {
+    const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+    const html = [];
+    let inList = false;
+
+    const inlineFormat = (s) =>
+      escapeHtml(s).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        if (inList) {
+          html.push('</ul>');
+          inList = false;
+        }
+        continue;
+      }
+      const bulletMatch = line.match(/^[-*•]\s+(.*)$/);
+      if (bulletMatch) {
+        if (!inList) {
+          html.push('<ul class="guide-list joy-ask-list">');
+          inList = true;
+        }
+        html.push(`<li>${inlineFormat(bulletMatch[1])}</li>`);
+      } else {
+        if (inList) {
+          html.push('</ul>');
+          inList = false;
+        }
+        html.push(`<p class="joy-ask-p">${inlineFormat(line)}</p>`);
+      }
+    }
+    if (inList) html.push('</ul>');
+    return html.join('');
+  }
+
+  async function runAskQuestion() {
+    if (!joyState.unlocked || !joyState.data) return;
+    const q = joyState.askDraft.trim();
+    if (!q) {
+      hooks.showToast('질문을 먼저 입력하거나 말씀해 주세요');
+      return;
+    }
+    if (!joyState.config.apiKey) {
+      joyState.showSettings = true;
+      joyState.statusError = 'AI 질문을 사용하려면 설정에서 AI API 키를 먼저 입력해 주세요.';
+      rerenderIfActive();
+      return;
+    }
+
+    joyState.asking = true;
+    joyState.askError = '';
+    rerenderIfActive();
+
+    try {
+      const res = await window.JoyAI.askBabyQuestion(q, joyState.data, joyState.config, {
+        useSearch: joyState.askUseSearch
+      });
+      joyState.askResult = {
+        question: q,
+        ...res
+      };
+    } catch (err) {
+      joyState.askError = err.message || '답변을 가져오지 못했습니다.';
+    } finally {
+      joyState.asking = false;
+      rerenderIfActive();
+    }
+  }
+
+  async function toggleVoiceRecording(target = 'note') {
     if (!joyState.config.apiKey) {
       joyState.showSettings = true;
       joyState.statusError = '음성 받아쓰기를 사용하려면 설정에서 AI API 키를 먼저 입력해 주세요.';
@@ -337,11 +413,13 @@
 
     if (joyState.recording && joyState.recorderHandle) {
       // Stop and transcribe
+      const activeTarget = joyState.recordingTarget || 'note';
       const handle = joyState.recorderHandle;
       joyState.recording = false;
       joyState.recorderHandle = null;
       joyState.transcribing = true;
       joyState.statusError = '';
+      joyState.askError = '';
       rerenderIfActive();
 
       try {
@@ -351,11 +429,20 @@
         }
         const babyName = getBabyName();
         const { text } = await window.JoyAI.transcribeAudio(blob, mimeType, joyState.config, babyName);
-        joyState.draftText = joyState.draftText ? `${joyState.draftText}\n${text}` : text;
-        joyState.draftSource = 'voice';
-        hooks.showToast('음성을 텍스트로 변환했습니다. 확인 후 저장해 주세요.');
+        if (activeTarget === 'ask') {
+          joyState.askDraft = joyState.askDraft ? `${joyState.askDraft}\n${text}` : text;
+          hooks.showToast('질문을 텍스트로 변환했습니다. 확인 후 물어보기를 누르세요.');
+        } else {
+          joyState.draftText = joyState.draftText ? `${joyState.draftText}\n${text}` : text;
+          joyState.draftSource = 'voice';
+          hooks.showToast('음성을 텍스트로 변환했습니다. 확인 후 저장해 주세요.');
+        }
       } catch (err) {
-        joyState.statusError = err.message || '음성 변환에 실패했습니다.';
+        if (activeTarget === 'ask') {
+          joyState.askError = err.message || '음성 변환에 실패했습니다.';
+        } else {
+          joyState.statusError = err.message || '음성 변환에 실패했습니다.';
+        }
       } finally {
         joyState.transcribing = false;
         rerenderIfActive();
@@ -365,22 +452,28 @@
 
     // Start recording
     joyState.statusError = '';
+    joyState.askError = '';
+    joyState.recordingTarget = target;
     try {
       joyState.recordingSec = 0;
       joyState.recorderHandle = await window.JoyAI.startRecording(
         (sec) => {
           joyState.recordingSec = sec;
-          const timerEl = document.getElementById('joy-rec-timer');
+          const timerEl = document.getElementById(target === 'ask' ? 'joy-ask-rec-timer' : 'joy-rec-timer');
           if (timerEl) timerEl.textContent = formatDuration(sec);
         },
         () => {
-          if (joyState.recording) toggleVoiceRecording();
+          if (joyState.recording) toggleVoiceRecording(joyState.recordingTarget);
         }
       );
       joyState.recording = true;
       rerenderIfActive();
     } catch (err) {
-      joyState.statusError = err.message || '마이크 접근 권한을 확인해 주세요.';
+      if (target === 'ask') {
+        joyState.askError = err.message || '마이크 접근 권한을 확인해 주세요.';
+      } else {
+        joyState.statusError = err.message || '마이크 접근 권한을 확인해 주세요.';
+      }
       rerenderIfActive();
     }
   }
@@ -691,16 +784,16 @@
             <button
               type="button"
               id="joy-voice-btn"
-              class="joy-voice-btn ${joyState.recording ? 'is-recording' : ''}"
-              ${joyState.transcribing ? 'disabled' : ''}
+              class="joy-voice-btn ${joyState.recording && joyState.recordingTarget === 'note' ? 'is-recording' : ''}"
+              ${joyState.transcribing || (joyState.recording && joyState.recordingTarget !== 'note') ? 'disabled' : ''}
             >
-              ${joyState.recording
+              ${joyState.recording && joyState.recordingTarget === 'note'
                 ? `${escapeHtml(tr('voiceStop'))} (<span id="joy-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
-                : joyState.transcribing
+                : joyState.transcribing && joyState.recordingTarget === 'note'
                   ? escapeHtml(tr('voiceTranscribing'))
                   : escapeHtml(tr('voiceStart'))}
             </button>
-            ${joyState.recording ? `<button type="button" id="joy-voice-cancel" class="action-btn">${escapeHtml(tr('cancel'))}</button>` : ''}
+            ${joyState.recording && joyState.recordingTarget === 'note' ? `<button type="button" id="joy-voice-cancel" class="action-btn">${escapeHtml(tr('cancel'))}</button>` : ''}
 
             <div class="joy-author-switch" role="group" aria-label="Author">
               <button type="button" class="joy-pill-sm ${joyState.config.author === '아빠' ? 'active' : ''}" data-set-author="아빠">${escapeHtml(tr('authorDad'))}</button>
@@ -791,7 +884,76 @@
         </section>
       `}
 
-      <!-- Block 3: Permanent Cumulative Notes Archive -->
+      <!-- Block 4: Quick 1-Turn Ask AI (Right above Cumulative Notes) -->
+      <section class="block">
+        <h2 class="block-heading">${escapeHtml(tr('askHeading'))}</h2>
+        <div class="joy-card">
+          ${joyState.askError ? `<div class="joy-error" style="margin-bottom:10px">${escapeHtml(joyState.askError)}</div>` : ''}
+          <textarea
+            id="joy-ask-input"
+            class="joy-textarea"
+            rows="2"
+            placeholder="${escapeHtml(tr('askPh'))}"
+          >${escapeHtml(joyState.askDraft)}</textarea>
+
+          <div class="joy-ask-bar">
+            <div class="joy-ask-left">
+              <button
+                type="button"
+                id="joy-ask-voice-btn"
+                class="action-btn ${joyState.recording && joyState.recordingTarget === 'ask' ? 'is-recording-sm' : ''}"
+                ${joyState.transcribing || joyState.asking || (joyState.recording && joyState.recordingTarget !== 'ask') ? 'disabled' : ''}
+              >
+                ${joyState.recording && joyState.recordingTarget === 'ask'
+                  ? `${escapeHtml(tr('voiceStop'))} (<span id="joy-ask-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
+                  : joyState.transcribing && joyState.recordingTarget === 'ask'
+                    ? escapeHtml(tr('voiceTranscribing'))
+                    : escapeHtml(tr('askVoiceBtn'))}
+              </button>
+              ${joyState.recording && joyState.recordingTarget === 'ask' ? `<button type="button" id="joy-ask-voice-cancel" class="action-btn">${escapeHtml(tr('cancel'))}</button>` : ''}
+              ${joyState.config.provider !== 'openai' ? `
+                <label class="joy-check-label">
+                  <input type="checkbox" id="joy-ask-search" ${joyState.askUseSearch ? 'checked' : ''} />
+                  <span>${escapeHtml(tr('askSearchToggle'))}</span>
+                </label>
+              ` : ''}
+            </div>
+            <button type="button" id="joy-ask-submit" class="joy-primary-btn" ${joyState.asking || joyState.transcribing || joyState.recording ? 'disabled' : ''}>
+              ${joyState.asking ? escapeHtml(tr('askLoading')) : escapeHtml(tr('askSubmit'))}
+            </button>
+          </div>
+
+          ${joyState.askResult ? `
+            <div class="joy-ask-answer">
+              <div class="joy-ask-answer-body">${formatAnswerHtml(joyState.askResult.text)}</div>
+              ${joyState.askResult.sources && joyState.askResult.sources.length > 0 ? `
+                <div class="joy-ask-sources">
+                  <span class="joy-ask-sources-label">${escapeHtml(tr('askSources'))}:</span>
+                  ${joyState.askResult.sources.map((s) => `
+                    <a href="${escapeHtml(s.uri)}" target="_blank" rel="noopener noreferrer" class="joy-source-pill">${escapeHtml(s.title)}</a>
+                  `).join('')}
+                </div>
+              ` : ''}
+              ${joyState.askResult.searchFallbackNote ? `
+                <div class="joy-hint" style="margin-top:6px">${escapeHtml(joyState.askResult.searchFallbackNote)}</div>
+              ` : ''}
+              <div class="joy-ask-foot">
+                <span class="joy-meta-foot" style="margin:0">
+                  ${escapeHtml(joyState.askResult.modelUsed || '')}
+                  ${joyState.askResult.usedSearch ? ` · ${escapeHtml(tr('askSearchUsed'))}` : ''}
+                  ${joyState.askResult.usage ? ` · ${escapeHtml(tr('tokensLabel'))} ${joyState.askResult.usage.inputTokens.toLocaleString()}/${joyState.askResult.usage.outputTokens.toLocaleString()}` : ''}
+                </span>
+                <div class="joy-note-actions">
+                  <button type="button" id="joy-ask-save-note" class="joy-text-btn">${escapeHtml(tr('askSaveAsNote'))}</button>
+                  <button type="button" id="joy-ask-clear" class="joy-text-btn">${escapeHtml(tr('askClear'))}</button>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </section>
+
+      <!-- Block 5: Permanent Cumulative Notes Archive -->
       <section class="block">
         <div class="joy-archive-head">
           <h2 class="block-heading" style="margin:0;border:none;padding:0">${escapeHtml(tr('archiveHeading', { n: allNotes.length }))}</h2>
@@ -997,6 +1159,9 @@
         joyState.unlocked = false;
         joyState.data = null;
         joyState.showSettings = false;
+        joyState.askResult = null;
+        joyState.askDraft = '';
+        joyState.askError = '';
         joyState.lockedMode = 'unlock';
         hooks.onStateChange();
         renderView(container);
@@ -1006,10 +1171,67 @@
 
     // Voice & Composer
     const voiceBtn = container.querySelector('#joy-voice-btn');
-    if (voiceBtn) voiceBtn.addEventListener('click', toggleVoiceRecording);
+    if (voiceBtn) voiceBtn.addEventListener('click', () => toggleVoiceRecording('note'));
 
     const voiceCancel = container.querySelector('#joy-voice-cancel');
     if (voiceCancel) voiceCancel.addEventListener('click', cancelVoiceRecording);
+
+    // Quick Ask AI bindings
+    const askInput = container.querySelector('#joy-ask-input');
+    if (askInput) {
+      askInput.addEventListener('input', (e) => {
+        joyState.askDraft = e.target.value;
+      });
+      askInput.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          runAskQuestion();
+        }
+      });
+    }
+
+    const askVoiceBtn = container.querySelector('#joy-ask-voice-btn');
+    if (askVoiceBtn) askVoiceBtn.addEventListener('click', () => toggleVoiceRecording('ask'));
+
+    const askVoiceCancel = container.querySelector('#joy-ask-voice-cancel');
+    if (askVoiceCancel) askVoiceCancel.addEventListener('click', cancelVoiceRecording);
+
+    const askSearchCheck = container.querySelector('#joy-ask-search');
+    if (askSearchCheck) {
+      askSearchCheck.addEventListener('change', (e) => {
+        joyState.askUseSearch = e.target.checked;
+      });
+    }
+
+    const askSubmitBtn = container.querySelector('#joy-ask-submit');
+    if (askSubmitBtn) askSubmitBtn.addEventListener('click', runAskQuestion);
+
+    const askClearBtn = container.querySelector('#joy-ask-clear');
+    if (askClearBtn) {
+      askClearBtn.addEventListener('click', () => {
+        joyState.askResult = null;
+        joyState.askError = '';
+        renderView(container);
+      });
+    }
+
+    const askSaveNoteBtn = container.querySelector('#joy-ask-save-note');
+    if (askSaveNoteBtn) {
+      askSaveNoteBtn.addEventListener('click', async () => {
+        if (!joyState.askResult || !joyState.askResult.question) return;
+        const now = new Date().toISOString();
+        const note = {
+          id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          createdAt: now,
+          updatedAt: now,
+          author: joyState.config.author || '아빠',
+          source: 'text',
+          text: joyState.askResult.question
+        };
+        joyState.data.notes = [note, ...(joyState.data.notes || [])];
+        await persistData(tr('askSavedToast'));
+      });
+    }
 
     const draftInput = container.querySelector('#joy-draft-input');
     if (draftInput) {

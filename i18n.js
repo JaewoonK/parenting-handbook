@@ -110,7 +110,18 @@
       saveSettings: '설정 저장',
       copyPairCode: '가족 기기 연결 코드 복사',
       exportBackup: '원본 JSON 백업',
-      confirmDelete: '이 기록을 삭제할까요?'
+      confirmDelete: '이 기록을 삭제할까요?',
+      askHeading: 'AI에게 짧게 물어보기',
+      askPh: '아기 월령과 누적 기록을 참고해 짧게 답해드립니다. (예: 깨자마자 심하게 울고 5분쯤 안아야 진정되는데 원래 그런가요?)',
+      askVoiceBtn: '● 말하기',
+      askSearchToggle: '웹 검색',
+      askSubmit: '물어보기',
+      askLoading: '답변 찾는 중…',
+      askSources: '참고 출처',
+      askSaveAsNote: '질문을 기록에 저장',
+      askClear: '닫기',
+      askSearchUsed: '웹 검색 ✓',
+      askSavedToast: '질문 내용을 누적 기록에 저장했습니다'
     },
     en: {
       brandTitle: 'Parenting Handbook',
@@ -218,7 +229,18 @@
       saveSettings: 'Save Settings',
       copyPairCode: 'Copy Device Pairing Code',
       exportBackup: 'Download JSON Backup',
-      confirmDelete: 'Delete this note?'
+      confirmDelete: 'Delete this note?',
+      askHeading: 'Ask AI (Uses Baby’s Notes)',
+      askPh: 'Ask a quick question — uses baby’s age and saved notes for a concise answer.',
+      askVoiceBtn: '● Dictate',
+      askSearchToggle: 'Web search',
+      askSubmit: 'Ask',
+      askLoading: 'Thinking…',
+      askSources: 'Sources',
+      askSaveAsNote: 'Save question to notes',
+      askClear: 'Clear',
+      askSearchUsed: 'Web search ✓',
+      askSavedToast: 'Saved question to notes'
     }
   };
 

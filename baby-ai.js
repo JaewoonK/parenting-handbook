@@ -431,6 +431,196 @@ ${catalog}
     };
   }
 
+  function extractGroundingSources(json) {
+    const meta = json && json.candidates && json.candidates[0] && json.candidates[0].groundingMetadata;
+    const chunks = meta && Array.isArray(meta.groundingChunks) ? meta.groundingChunks : [];
+    const seen = new Set();
+    const sources = [];
+    for (const ch of chunks) {
+      const web = ch && ch.web;
+      if (!web || !web.uri) continue;
+      if (seen.has(web.uri)) continue;
+      seen.add(web.uri);
+      let label = web.title || '';
+      if (!label) {
+        try {
+          label = new URL(web.uri).hostname.replace(/^www\./, '');
+        } catch {
+          label = web.uri;
+        }
+      }
+      sources.push({ title: label, uri: web.uri });
+      if (sources.length >= 5) break;
+    }
+    return sources;
+  }
+
+  async function askBabyQuestion(question, joyData, cfg, opts = {}) {
+    if (!cfg.apiKey) {
+      throw new Error('설정에서 AI API 키를 먼저 입력해 주세요.');
+    }
+    const q = String(question || '').trim();
+    if (!q) {
+      throw new Error('질문을 입력해 주세요.');
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const baby = (joyData && joyData.baby) || { name: '우리 아기' };
+    const babyLabel = baby.name || '우리 아기';
+    const age = calcBabyAge(baby.birthDate);
+    const allNotes = (joyData && Array.isArray(joyData.notes)) ? joyData.notes : [];
+    const recentNotes = allNotes.slice(0, 50);
+
+    const formattedNotes = recentNotes
+      .slice()
+      .reverse()
+      .map((n) => {
+        const d = (n.createdAt || '').slice(0, 10);
+        const noteAge = baby.birthDate && d ? calcBabyAge(baby.birthDate, new Date(d + 'T12:00:00')) : null;
+        const ageTag = noteAge && noteAge.days >= 0 ? `D+${noteAge.days}` : '';
+        return `- [${d}${ageTag ? ' ' + ageTag : ''} · ${n.author || '부모'}] ${n.text}`;
+      })
+      .join('\n');
+
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
+    const langRule = isEn
+      ? 'Write the answer in concise, natural English.'
+      : '답변은 간결하고 자연스러운 한국어로 작성하세요.';
+
+    const prompt = `당신은 미국소아과학회(AAP), CDC, FDA, WHO 가이드라인을 최우선으로 참고해 미국에서 아이를 키우는 부모의 실전 질문에 답하는 육아 핸드북 AI입니다.
+의학적 지침이 명확한 내용은 미국 소아과 기준(AAP/CDC/HealthyChildren.org)을 최우선으로 하고, 공식 지침이 따로 없는 일상적인 달래기·수면·육아 요령은 실제 부모 경험과 실전 합의도 균형 있게 참고하세요.
+
+[오늘 날짜] ${todayStr}
+[아기 정보]
+- 이름: ${babyLabel}
+- 생년월일: ${baby.birthDate || '미입력'} (${age ? age.label : '월령 미입력'})
+- 수유 방식: ${baby.feedingType || '미입력'}
+- 기본 메모: ${baby.basics || '없음'}
+
+[부모 누적 기록 (최근 ${recentNotes.length}건, 오래된 순)]
+${formattedNotes || '(기록 없음)'}
+
+[부모 질문]
+${q}
+
+[답변 형식 — 반드시 짧고 밀도 있게]
+${langRule}
+1. **결론 먼저 (1~2문장)**: 지금 상황이 정상 범위인지, 현재 부모가 하고 있는 대응이 맞는지 바로 답하세요.
+2. **핵심 이유 & 해볼 것 (짧은 불릿 3~4개)**: 아기의 현재 월령과 누적 기록을 반영해 구체적인 수치·동작 중심으로 쓰세요.
+3. **병원 확인 기준 (해당 시 1문장)**: 주의해야 할 경고 신호가 있을 때만 짧게 덧붙이세요.
+- 인사말, 과한 위로 서론, 장황한 반복 금지. 전체 10~15줄 이내로 간결하게 작성하세요.`;
+
+    if (cfg.provider === 'openai') {
+      const model = cfg.agentModel || 'gpt-4.1-mini';
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.3,
+          max_tokens: 900,
+          messages: [
+            { role: 'system', content: 'You are a concise, medically grounded US pediatric parenting assistant (AAP/CDC/WHO).' },
+            { role: 'user', content: prompt }
+          ]
+        })
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`OpenAI 질문 오류 (${res.status}): ${errText.slice(0, 180)}`);
+      }
+      const json = await res.json();
+      const text = (json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content || '').trim();
+      const usage = json.usage
+        ? { inputTokens: json.usage.prompt_tokens || 0, outputTokens: json.usage.completion_tokens || 0 }
+        : null;
+      return { text, sources: [], usedSearch: false, modelUsed: model, usage };
+    }
+
+    // Default: Google Gemini — prefer gemini-4-hydrogen, fallback cleanly to configured agentModel / Flash
+    const useSearch = opts.useSearch !== false;
+    const preferredOrder = Array.from(
+      new Set(['gemini-4-hydrogen', cfg.agentModel, ...GEMINI_FALLBACK_MODELS].filter(Boolean))
+    );
+
+    async function callWithOrder(withSearchTool) {
+      let lastErr = null;
+      for (const model of preferredOrder) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const body = {
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.3,
+            maxOutputTokens: 1200
+          }
+        };
+        if (withSearchTool) {
+          body.tools = [{ google_search: {} }];
+        }
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': cfg.apiKey
+          },
+          body: JSON.stringify(body)
+        });
+
+        if (res.ok) {
+          const json = await res.json();
+          return { json, modelUsed: model, usedSearch: withSearchTool };
+        }
+
+        const errText = await res.text().catch(() => '');
+        lastErr = new Error(`Gemini 질문 오류 (${res.status}, ${model}): ${errText.slice(0, 180)}`);
+        lastErr.status = res.status;
+
+        // Try next model on 404; bubble up 429/400 so search fallback can catch it
+        if (res.status !== 404) {
+          throw lastErr;
+        }
+      }
+      throw lastErr || new Error('사용 가능한 Gemini 모델을 찾지 못했습니다.');
+    }
+
+    let result;
+    let searchFallbackNote = '';
+    if (useSearch) {
+      try {
+        result = await callWithOrder(true);
+      } catch (err) {
+        // Free-tier keys or unsupported grounding configs return 429/400 — gracefully retry without search tool
+        if (err && (err.status === 429 || err.status === 400 || err.status === 403)) {
+          result = await callWithOrder(false);
+          searchFallbackNote = isEn
+            ? 'Web search unavailable on current API tier — answered with model knowledge.'
+            : '현재 API 티어에서 웹 검색 미지원으로 모델 기본 지식으로 답변했습니다.';
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      result = await callWithOrder(false);
+    }
+
+    const text = extractGeminiText(result.json);
+    if (!text) throw new Error('답변을 생성하지 못했습니다. 다시 시도해 주세요.');
+    const sources = result.usedSearch ? extractGroundingSources(result.json) : [];
+    const usage = extractGeminiUsage(result.json);
+
+    return {
+      text,
+      sources,
+      usedSearch: result.usedSearch,
+      searchFallbackNote,
+      modelUsed: result.modelUsed,
+      usage
+    };
+  }
+
   async function fetchAvailableModels(cfg) {
     if (!cfg.apiKey) throw new Error('먼저 API 키를 입력해 주세요.');
 
@@ -464,6 +654,7 @@ ${catalog}
     startRecording,
     transcribeAudio,
     synthesizeJoyGuide,
+    askBabyQuestion,
     fetchAvailableModels
   };
 })();
