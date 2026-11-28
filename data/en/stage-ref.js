@@ -159,6 +159,52 @@ window.PARENTING_STAGES_EN.push({
       redFlags: [
         'Newborn’s head slumping forward with chin touching chest in the car seat → stop immediately, adjust seat recline angle, and clear airway.'
       ]
+    },
+    {
+      id: 'screen-time',
+      title: 'Screen Time & Media Limits (AAP / WHO)',
+      tldr: 'No screen media under 18 months (live video-chatting with family is the only exception). Even background TV and frequent parent phone checks disrupt early language, focus, and attachment.',
+      myths: [
+        {
+          myth: 'Educational baby videos help infants learn words and boost brain development early.',
+          fact: 'Babies under 18 months struggle to transfer 2D screen content to real life ("video deficit"). Passive videos offer minimal learning and displace live human interaction needed for speech.'
+        },
+        {
+          myth: 'Leaving the TV on in the background is harmless as long as the baby is playing with toys.',
+          fact: 'AAP notes that background TV reduces how much parents talk and respond, and fragments a baby’s play and attention span.'
+        },
+        {
+          myth: 'Video calls (FaceTime/Zoom with grandparents) count as forbidden screen time under 18 months.',
+          fact: 'Live video-chatting is the one explicit AAP exception because family members respond in real time to the baby’s cues and sounds.'
+        }
+      ],
+      metrics: [
+        { label: '0–18 months', value: 'Avoid screen media (live family video-chatting only)' },
+        { label: '18–24 months', value: 'Generally avoid (if used: brief high-quality media co-viewed with a parent)' },
+        { label: '2–5 years', value: 'Max 1 hour/day of slow-paced, high-quality programs' },
+        { label: 'Before bedtime', value: 'Screens off at least 1 hour before sleep (protects melatonin)' }
+      ],
+      sections: [
+        {
+          heading: 'Why early screens carry extra downsides',
+          items: [
+            'Speech delay risk: babies learn language through live eye contact, facial expressions, and back-and-forth ("serve and return") — not one-way audio from a screen.',
+            'Attention & self-regulation: fast scene cuts and loud effects overstimulate dopamine, making slower real-world play (books, blocks) feel less engaging.',
+            'Sleep & vision: blue light suppresses melatonin and disrupts night sleep; close-up handheld screens (phones/tablets) strain focusing muscles and raise myopia risk.'
+          ]
+        },
+        {
+          heading: 'Practical household habits (start from newborn stage)',
+          items: [
+            'Keep background TV off: keep screens out of baby’s line of sight while awake.',
+            'Avoid mealtime, calming, and bedtime screens: using videos to feed or stop crying quickly becomes a hard habit to undo.',
+            'Watch parent phone use ("technoference"): frequent phone checking during feeds/play lowers responsiveness to baby’s cues — set phones aside during face-to-face time.',
+            'After age 2, choose distance: a living-room TV viewed from 6+ ft (2 m) away is gentler on developing eyes than a close-up phone or iPad.'
+          ]
+        }
+      ],
+      preview: 'Starting solids (6 months), restaurants, and flights are the first big screen-time temptations. Packing silicone teethers, suction-cup toys, and board books makes it much easier to stay screen-free through 18–24 months.',
+      redFlags: []
     }
   ]
 });
