@@ -1286,6 +1286,127 @@ input {
   word-break: break-word;
 }
 
+/* Per-Note Concise AI Feedback (Side-by-side on desktop, stacked on mobile) */
+.joy-note-with-fb {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.joy-note-main {
+  min-width: 0;
+}
+
+.joy-note-fb {
+  min-width: 0;
+  background: var(--accent-bg);
+  border-left: 2.5px solid var(--accent);
+  border-radius: 4px;
+  padding: 9px 11px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.joy-note-fb-watch {
+  background: #f8f5eb;
+  border-left-color: #9a7423;
+}
+
+.joy-note-fb-check {
+  background: var(--danger-bg);
+  border-left-color: var(--danger);
+}
+
+.joy-note-fb-loading,
+.joy-note-fb-empty {
+  background: var(--bg);
+  border-left-color: var(--border-strong);
+}
+
+.joy-note-fb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.joy-fb-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  letter-spacing: -0.01em;
+}
+
+.joy-fb-normal {
+  background: rgba(34, 84, 70, 0.12);
+  color: var(--accent);
+}
+
+.joy-fb-watch {
+  background: rgba(154, 116, 35, 0.14);
+  color: #7c5b14;
+}
+
+.joy-fb-check {
+  background: rgba(168, 40, 32, 0.12);
+  color: var(--danger);
+}
+
+.joy-fb-regen {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.joy-fb-regen:hover {
+  opacity: 1;
+}
+
+.joy-fb-verdict {
+  margin: 0 0 5px;
+  font-weight: 500;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.joy-fb-verdict:last-child {
+  margin-bottom: 0;
+}
+
+.joy-fb-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+
+.joy-fb-k {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.joy-fb-red {
+  color: var(--danger);
+}
+
+.joy-fb-red .joy-fb-k {
+  color: var(--danger);
+}
+
+.joy-fb-muted {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
 .joy-model-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1304,6 +1425,11 @@ input {
 @media (max-width: 640px) {
   .joy-grid-2 {
     grid-template-columns: 1fr;
+  }
+
+  .joy-note-with-fb {
+    grid-template-columns: 1fr;
+    gap: 10px;
   }
 
   .joy-archive-head {

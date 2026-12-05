@@ -111,9 +111,21 @@
       } else {
         const existingTs = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
         const incomingTs = new Date(note.updatedAt || note.createdAt || 0).getTime();
-        if (incomingTs >= existingTs) {
-          noteMap.set(note.id, note);
+        const winner = incomingTs >= existingTs ? note : existing;
+        const other = winner === note ? existing : note;
+        const winnerTs = Math.max(existingTs, incomingTs);
+
+        // Preserve newer feedback unless the winning note text was edited after that feedback was created
+        const winFb = winner.feedback || null;
+        const othFb = other.feedback || null;
+        const winFbTs = winFb ? new Date(winFb.generatedAt || 0).getTime() : 0;
+        const othFbTs = othFb ? new Date(othFb.generatedAt || 0).getTime() : 0;
+
+        let mergedFb = winFb;
+        if (othFb && othFbTs > winFbTs && othFbTs >= winnerTs) {
+          mergedFb = othFb;
         }
+        noteMap.set(note.id, mergedFb ? { ...winner, feedback: mergedFb } : winner);
       }
     }
 

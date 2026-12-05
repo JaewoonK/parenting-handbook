@@ -29,7 +29,11 @@
     askError: '',
     availableModels: [],
     statusError: '',
-    lastAutoSyncAt: 0
+    lastAutoSyncAt: 0,
+    feedbackLoadingIds: new Set(),
+    feedbackErrors: {},
+    feedbackAttemptedIds: new Set(),
+    backfillRunning: false
   };
 
   let hooks = {
@@ -178,6 +182,7 @@
           joyState.statusError = remote.remoteWarning;
         }
         hooks.onStateChange();
+        backfillEligibleFeedback();
       }
     } catch {
       // Wait for manual unlock
@@ -187,7 +192,7 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
       if (!joyState.unlocked || !joyState.config.githubToken || !joyState.config.githubRepo) return;
-      if (joyState.saving || joyState.synthesizing || joyState.asking || joyState.recording || joyState.editingNoteId || joyState.showSettings || joyState.draftText.trim() || joyState.askDraft.trim()) return;
+      if (joyState.saving || joyState.synthesizing || joyState.asking || joyState.recording || joyState.editingNoteId || joyState.showSettings || joyState.draftText.trim() || joyState.askDraft.trim() || joyState.feedbackLoadingIds.size > 0) return;
       if (Date.now() - joyState.lastAutoSyncAt < 30000) return;
       silentRefreshFromRemote();
     });
@@ -204,6 +209,8 @@
         if (remTs > curTs) {
           joyState.data = window.JoySync.mergeJoyData(joyState.data, decrypted);
           hooks.onStateChange();
+          rerenderIfActive();
+          backfillEligibleFeedback();
         }
       }
     } catch {
@@ -247,6 +254,7 @@
       hooks.onStateChange();
       rerenderIfActive();
       hooks.showToast('맞춤 공간을 열었습니다');
+      backfillEligibleFeedback();
     } catch (err) {
       joyState.loading = false;
       joyState.statusError = err.message || '잠금 해제에 실패했습니다.';
@@ -274,6 +282,91 @@
       joyState.loading = false;
       hooks.onStateChange();
       rerenderIfActive();
+      backfillEligibleFeedback();
+    }
+  }
+
+  async function syncQuietly() {
+    if (!joyState.unlocked || !joyState.data || !joyState.config.passphrase) return;
+    try {
+      const result = await window.JoySync.pushEncryptedToGithub(
+        joyState.data,
+        joyState.config.passphrase,
+        joyState.config
+      );
+      joyState.data = result.data;
+      joyState.remoteExists = true;
+      hooks.onStateChange();
+      rerenderIfActive();
+    } catch {
+      // Local cache is already updated inside pushEncryptedToGithub; keep UI calm
+    }
+  }
+
+  async function generateFeedbackForNote(noteId, opts = {}) {
+    if (!joyState.unlocked || !joyState.data || !joyState.config.apiKey) return false;
+    const notes = Array.isArray(joyState.data.notes) ? joyState.data.notes : [];
+    const target = notes.find((n) => n && n.id === noteId);
+    if (!target || !String(target.text || '').trim()) return false;
+    if (joyState.feedbackLoadingIds.has(noteId)) return false;
+
+    const snapshotText = target.text;
+    joyState.feedbackLoadingIds.add(noteId);
+    joyState.feedbackAttemptedIds.add(noteId);
+    delete joyState.feedbackErrors[noteId];
+    rerenderIfActive();
+
+    try {
+      const { feedback } = await window.JoyAI.generateNoteFeedback(target, joyState.data, joyState.config);
+      if (!joyState.unlocked || !joyState.data) return false;
+      let attached = false;
+      joyState.data.notes = (joyState.data.notes || []).map((n) => {
+        if (n.id === noteId && n.text === snapshotText) {
+          attached = true;
+          return { ...n, feedback };
+        }
+        return n;
+      });
+      joyState.feedbackLoadingIds.delete(noteId);
+      rerenderIfActive();
+      if (attached && !opts.skipPersist) {
+        await syncQuietly();
+      }
+      return attached;
+    } catch (err) {
+      joyState.feedbackLoadingIds.delete(noteId);
+      joyState.feedbackErrors[noteId] = (err && err.message) || '피드백 생성 실패';
+      rerenderIfActive();
+      return false;
+    }
+  }
+
+  async function backfillEligibleFeedback() {
+    if (joyState.backfillRunning) return;
+    if (!joyState.unlocked || !joyState.data || !joyState.config.apiKey) return;
+    const notes = Array.isArray(joyState.data.notes) ? joyState.data.notes : [];
+    const queue = notes.filter(
+      (n) =>
+        window.JoyAI.isFeedbackEligible(n) &&
+        !n.feedback &&
+        !joyState.feedbackAttemptedIds.has(n.id) &&
+        !joyState.feedbackLoadingIds.has(n.id)
+    );
+    if (queue.length === 0) return;
+
+    joyState.backfillRunning = true;
+    let updatedAny = false;
+    try {
+      for (const note of queue) {
+        if (!joyState.unlocked || !joyState.data) break;
+        const ok = await generateFeedbackForNote(note.id, { skipPersist: true });
+        if (ok) updatedAny = true;
+      }
+      if (updatedAny && joyState.unlocked && joyState.data) {
+        await syncQuietly();
+      }
+    } finally {
+      joyState.backfillRunning = false;
     }
   }
 
@@ -731,6 +824,62 @@
     `;
   }
 
+  function renderNoteFeedbackHtml(note) {
+    const isLoading = joyState.feedbackLoadingIds.has(note.id);
+    const errMsg = joyState.feedbackErrors[note.id];
+    const fb = note.feedback;
+
+    if (isLoading) {
+      return `
+        <aside class="joy-note-fb joy-note-fb-loading">
+          <div class="joy-note-fb-head">
+            <span class="joy-fb-badge joy-fb-normal">${escapeHtml(tr('fbLabel'))}</span>
+          </div>
+          <p class="joy-fb-muted">${escapeHtml(tr('fbLoading'))}</p>
+        </aside>
+      `;
+    }
+
+    if (fb && (fb.verdict || fb.manage || fb.next || fb.redFlag)) {
+      const status = fb.status === 'check' || fb.status === 'watch' ? fb.status : 'normal';
+      const statusLabel =
+        status === 'check'
+          ? tr('fbStatusCheck')
+          : status === 'watch'
+            ? tr('fbStatusWatch')
+            : tr('fbStatusNormal');
+      return `
+        <aside class="joy-note-fb joy-note-fb-${status}">
+          <div class="joy-note-fb-head">
+            <span class="joy-fb-badge joy-fb-${status}">${escapeHtml(statusLabel)}</span>
+            ${joyState.config.apiKey ? `<button type="button" class="joy-text-btn joy-fb-regen" data-regen-fb="${escapeHtml(note.id)}">${escapeHtml(tr('fbRegen'))}</button>` : ''}
+          </div>
+          ${fb.verdict ? `<p class="joy-fb-verdict">${escapeHtml(fb.verdict)}</p>` : ''}
+          ${fb.manage ? `<div class="joy-fb-row"><span class="joy-fb-k">${escapeHtml(tr('fbManage'))}</span><span>${escapeHtml(fb.manage)}</span></div>` : ''}
+          ${fb.next ? `<div class="joy-fb-row"><span class="joy-fb-k">${escapeHtml(tr('fbNext'))}</span><span>${escapeHtml(fb.next)}</span></div>` : ''}
+          ${fb.redFlag ? `<div class="joy-fb-row joy-fb-red"><span class="joy-fb-k">${escapeHtml(tr('fbRedFlag'))}</span><span>${escapeHtml(fb.redFlag)}</span></div>` : ''}
+        </aside>
+      `;
+    }
+
+    if (!joyState.config.apiKey) {
+      return `
+        <aside class="joy-note-fb joy-note-fb-empty">
+          <p class="joy-fb-muted">${escapeHtml(tr('fbNoKey'))}</p>
+        </aside>
+      `;
+    }
+
+    return `
+      <aside class="joy-note-fb joy-note-fb-empty">
+        <div class="joy-note-fb-head">
+          <span class="joy-fb-muted">${escapeHtml(errMsg ? errMsg.slice(0, 80) : tr('fbLabel'))}</span>
+          <button type="button" class="joy-text-btn" data-regen-fb="${escapeHtml(note.id)}">${escapeHtml(tr('fbRetry'))}</button>
+        </div>
+      </aside>
+    `;
+  }
+
   function renderUnlockedHtml() {
     const data = joyState.data;
     const baby = data.baby || { name: '우리 아기' };
@@ -972,9 +1121,10 @@
         ` : `
           <div class="myth-list">
             ${visibleNotes.map((note) => {
-              const noteDateStr = (note.createdAt || '').slice(0, 10);
+              const noteDateStr = window.JoyAI.getLocalDateStr(note.createdAt);
               const noteAge = baby.birthDate && noteDateStr ? window.JoyAI.calcBabyAge(baby.birthDate, new Date(noteDateStr + 'T12:00:00')) : null;
               const isEditing = joyState.editingNoteId === note.id;
+              const showFeedback = Boolean(note.feedback) || window.JoyAI.isFeedbackEligible(note) || joyState.feedbackLoadingIds.has(note.id);
 
               if (isEditing) {
                 return `
@@ -988,8 +1138,8 @@
                 `;
               }
 
-              return `
-                <div class="myth-card">
+              const noteMainHtml = `
+                <div class="joy-note-main">
                   <div class="joy-note-head">
                     <div class="joy-note-meta">
                       <span>${escapeHtml(formatDateTime(note.createdAt))}</span>
@@ -1004,6 +1154,17 @@
                     </div>
                   </div>
                   <div class="joy-note-body">${escapeHtml(note.text).replace(/\n/g, '<br>')}</div>
+                </div>
+              `;
+
+              if (!showFeedback) {
+                return `<div class="myth-card">${noteMainHtml}</div>`;
+              }
+
+              return `
+                <div class="myth-card joy-note-with-fb">
+                  ${noteMainHtml}
+                  ${renderNoteFeedbackHtml(note)}
                 </div>
               `;
             }).join('')}
@@ -1029,8 +1190,30 @@
 
   function renderView(container) {
     activeContainer = container;
+    let focusState = null;
+    const activeEl = document.activeElement;
+    if (activeEl && container.contains(activeEl) && activeEl.id && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
+      focusState = {
+        id: activeEl.id,
+        start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
+        end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null
+      };
+    }
     container.innerHTML = joyState.unlocked ? renderUnlockedHtml() : renderLockedHtml();
     bindViewEvents(container);
+    if (focusState) {
+      const restored = container.querySelector(`#${focusState.id}`);
+      if (restored) {
+        restored.focus({ preventScroll: true });
+        if (focusState.start !== null && typeof restored.setSelectionRange === 'function') {
+          try {
+            restored.setSelectionRange(focusState.start, focusState.end);
+          } catch {
+            // ignore unsupported input types
+          }
+        }
+      }
+    }
   }
 
   function bindViewEvents(container) {
@@ -1162,6 +1345,10 @@
         joyState.askResult = null;
         joyState.askDraft = '';
         joyState.askError = '';
+        joyState.feedbackLoadingIds = new Set();
+        joyState.feedbackErrors = {};
+        joyState.feedbackAttemptedIds = new Set();
+        joyState.backfillRunning = false;
         joyState.lockedMode = 'unlock';
         hooks.onStateChange();
         renderView(container);
@@ -1230,6 +1417,9 @@
         };
         joyState.data.notes = [note, ...(joyState.data.notes || [])];
         await persistData(tr('askSavedToast'));
+        if (joyState.config.apiKey && window.JoyAI.isFeedbackEligible(note)) {
+          generateFeedbackForNote(note.id);
+        }
       });
     }
 
@@ -1270,6 +1460,9 @@
         joyState.draftText = '';
         joyState.draftSource = 'text';
         await persistData('기록을 저장했습니다');
+        if (joyState.config.apiKey && window.JoyAI.isFeedbackEligible(note)) {
+          generateFeedbackForNote(note.id);
+        }
       });
     }
 
@@ -1316,6 +1509,9 @@
         window.JoySync.saveDeviceConfig(joyState.config);
         joyState.showSettings = false;
         await persistData('설정을 저장했습니다');
+        if (joyState.config.apiKey) {
+          backfillEligibleFeedback();
+        }
       });
     }
 
@@ -1455,11 +1651,35 @@
           hooks.showToast('내용이 비어 있습니다');
           return;
         }
-        joyState.data.notes = (joyState.data.notes || []).map((n) =>
-          n.id === noteId ? { ...n, text: newText, updatedAt: new Date().toISOString() } : n
-        );
+        let editedEligible = false;
+        joyState.data.notes = (joyState.data.notes || []).map((n) => {
+          if (n.id !== noteId) return n;
+          editedEligible = Boolean(n.feedback) || window.JoyAI.isFeedbackEligible(n);
+          return {
+            ...n,
+            text: newText,
+            updatedAt: new Date().toISOString(),
+            feedback: editedEligible ? null : n.feedback
+          };
+        });
         joyState.editingNoteId = null;
         await persistData('기록을 수정했습니다');
+        if (editedEligible && joyState.config.apiKey) {
+          generateFeedbackForNote(noteId);
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-regen-fb]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const noteId = btn.dataset.regenFb;
+        if (!joyState.config.apiKey) {
+          joyState.showSettings = true;
+          joyState.statusError = '피드백을 생성하려면 설정에서 AI API 키를 먼저 입력해 주세요.';
+          renderView(container);
+          return;
+        }
+        generateFeedbackForNote(noteId);
       });
     });
 

@@ -2,6 +2,7 @@
   'use strict';
 
   const MAX_RECORD_SEC = 300; // 5 minutes safety cap
+  const NOTE_FEEDBACK_SINCE = '2026-12-04'; // Auto-feedback applies from this local date onward
 
   const GEMINI_FALLBACK_MODELS = [
     'gemini-3.8-flash',
@@ -9,6 +10,21 @@
     'gemini-2.5-flash',
     'gemini-2.0-flash'
   ];
+
+  function getLocalDateStr(isoStr) {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return String(isoStr).slice(0, 10);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  function isFeedbackEligible(note) {
+    if (!note || !note.createdAt) return false;
+    return getLocalDateStr(note.createdAt) >= NOTE_FEEDBACK_SINCE;
+  }
 
   function calcBabyAge(birthDateStr, refDate = new Date()) {
     if (!birthDateStr) return null;
@@ -662,12 +678,144 @@ ${langRule}
       .slice(0, 25);
   }
 
+  function normalizeNoteFeedback(parsed, modelUsed) {
+    const rawStatus = String((parsed && parsed.status) || '').trim().toLowerCase();
+    const status = rawStatus === 'check' || rawStatus === 'watch' || rawStatus === 'normal' ? rawStatus : 'normal';
+    const clean = (v) => (typeof v === 'string' ? v.trim() : '');
+    return {
+      status,
+      verdict: clean(parsed && parsed.verdict),
+      manage: clean(parsed && parsed.manage),
+      next: clean(parsed && parsed.next),
+      redFlag: clean(parsed && parsed.redFlag),
+      generatedAt: new Date().toISOString(),
+      modelUsed: modelUsed || ''
+    };
+  }
+
+  async function generateNoteFeedback(targetNote, joyData, cfg) {
+    if (!cfg || !cfg.apiKey) {
+      throw new Error('설정에서 AI API 키를 먼저 입력해 주세요.');
+    }
+    if (!targetNote || !String(targetNote.text || '').trim()) {
+      throw new Error('피드백할 기록 내용이 없습니다.');
+    }
+
+    const baby = (joyData && joyData.baby) || { name: '우리 아기' };
+    const babyLabel = baby.name || '우리 아기';
+    const noteDateStr = getLocalDateStr(targetNote.createdAt) || new Date().toISOString().slice(0, 10);
+    const noteAge = baby.birthDate
+      ? calcBabyAge(baby.birthDate, new Date(noteDateStr + 'T12:00:00'))
+      : null;
+    const allNotes = (joyData && Array.isArray(joyData.notes)) ? joyData.notes : [];
+
+    // Include up to 12 nearby prior notes for continuity without inflating tokens
+    const targetTs = new Date(targetNote.createdAt || 0).getTime();
+    const contextNotes = allNotes
+      .filter((n) => n && n.id !== targetNote.id && new Date(n.createdAt || 0).getTime() <= targetTs)
+      .slice(0, 12)
+      .reverse()
+      .map((n) => {
+        const d = getLocalDateStr(n.createdAt);
+        const a = baby.birthDate && d ? calcBabyAge(baby.birthDate, new Date(d + 'T12:00:00')) : null;
+        const tag = a && a.days >= 0 ? ` D+${a.days}` : '';
+        return `- [${d}${tag}] ${n.text}`;
+      })
+      .join('\n');
+
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
+    const langInstruction = isEn
+      ? 'Write all JSON string values in ultra-concise, natural English.'
+      : '모든 JSON 텍스트 값은 아주 간결하고 자연스러운 한국어로 작성하세요.';
+
+    const prompt = `당신은 미국소아과학회(AAP), CDC, FDA, WHO 기준에 근거해 부모의 개별 육아 기록 바로 옆에 짧은 피드백을 달아주는 소아과 육아 도우미입니다.
+${langInstruction} (미국 육아 기준만 사용하며 한국 전용 제도·접종은 언급하지 마세요.)
+
+[아기 정보]
+- 이름: ${babyLabel}
+- 기록 시점 월령: ${noteAge ? noteAge.label : '미입력'} (생년월일: ${baby.birthDate || '미입력'})
+- 수유 방식: ${baby.feedingType || '미입력'}
+- 기본 메모: ${baby.basics || '없음'}
+
+[직전 참고 기록 (최대 12건)]
+${contextNotes || '(없음)'}
+
+[이번 부모 기록 (${noteDateStr}${noteAge && noteAge.days >= 0 ? ` · D+${noteAge.days}` : ''})]
+${targetNote.text}
+
+[작성 원칙 — 매우 중요]
+1. 부모가 방금 적은 내용을 그대로 반복하거나 인사·위로·미사여구를 쓰지 마세요.
+2. 각 필드는 **핵심만 1문장 (최대 60~85자)**으로 고밀도로 쓰세요. 수치·기간·구체적 행동 위주.
+3. \`status\`:
+   - \`"normal"\`: 현재 월령에서 흔하고 정상적인 변화·기록
+   - \`"watch"\`: 일시적일 수 있으나 경과 관찰·관리가 필요한 상태
+   - \`"check"\`: 소아과 진료·문의가 권장되는 증상(예: 3개월 미만 38℃ 이상 발열, 호흡곤란, 흰 변, 탈수, 반복 분수토 등)
+4. \`verdict\`: 이 변화/상태가 현재 월령에서 정상 범위인지 핵심 해석 1문장.
+5. \`manage\`: 지금 부모가 해줄 구체적 관리·대응 1문장 (특별한 조치가 불필요한 단순 기록이면 빈 문자열 \`""\`).
+6. \`next\`: 앞으로 며칠~몇 주 사이 어떻게 변할지/지나갈지 1문장 (예측할 변화가 없으면 빈 문자열 \`""\`).
+7. \`redFlag\`: 증상·우려 관련 기록일 때만 병원 확인이 필요한 경고 신호 1문장 (해당 없으면 반드시 빈 문자열 \`""\`).
+
+[출력 JSON 스키마 (반드시 순수 JSON만 출력)]
+{
+  "status": "normal | watch | check",
+  "verdict": "정상 여부 및 해석 1문장",
+  "manage": "지금 관리·대응 1문장 또는 빈 문자열",
+  "next": "앞으로의 변화 흐름 1문장 또는 빈 문자열",
+  "redFlag": "병원 확인 기준 1문장 또는 빈 문자열"
+}`;
+
+    if (cfg.provider === 'openai') {
+      const model = cfg.agentModel || 'gpt-4.1-mini';
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.25,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'You are an ultra-concise US pediatric (AAP/CDC/WHO) note-feedback assistant. Return strictly valid JSON.' },
+            { role: 'user', content: prompt }
+          ]
+        })
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`OpenAI 피드백 오류 (${res.status}): ${errText.slice(0, 160)}`);
+      }
+      const json = await res.json();
+      const content = json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+      const parsed = parseJsonSafely(content);
+      return { feedback: normalizeNoteFeedback(parsed, model), modelUsed: model };
+    }
+
+    // Default: Google Gemini
+    const { json, modelUsed } = await callGeminiWithFallback(cfg.apiKey, cfg.agentModel || 'gemini-3.8-flash', {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.25,
+        responseMimeType: 'application/json'
+      }
+    });
+
+    const rawText = extractGeminiText(json);
+    const parsed = parseJsonSafely(rawText);
+    return { feedback: normalizeNoteFeedback(parsed, modelUsed), modelUsed };
+  }
+
   window.JoyAI = {
+    NOTE_FEEDBACK_SINCE,
+    getLocalDateStr,
+    isFeedbackEligible,
     calcBabyAge,
     startRecording,
     transcribeAudio,
     synthesizeJoyGuide,
     askBabyQuestion,
+    generateNoteFeedback,
     fetchAvailableModels
   };
 })();

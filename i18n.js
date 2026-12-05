@@ -121,7 +121,19 @@
       askSaveAsNote: '질문을 기록에 저장',
       askClear: '닫기',
       askSearchUsed: '웹 검색 ✓',
-      askSavedToast: '질문 내용을 누적 기록에 저장했습니다'
+      askSavedToast: '질문 내용을 누적 기록에 저장했습니다',
+      fbLabel: 'AI 피드백',
+      fbStatusNormal: '정상 범위',
+      fbStatusWatch: '관찰·관리',
+      fbStatusCheck: '소아과 확인',
+      fbVerdict: '해석',
+      fbManage: '관리',
+      fbNext: '다음 변화',
+      fbRedFlag: '병원 확인',
+      fbLoading: '피드백 정리 중…',
+      fbRetry: '피드백 받기',
+      fbRegen: '다시',
+      fbNoKey: 'AI 키 설정 후 자동 피드백'
     },
     en: {
       brandTitle: 'Parenting Handbook',
@@ -240,7 +252,19 @@
       askSaveAsNote: 'Save question to notes',
       askClear: 'Clear',
       askSearchUsed: 'Web search ✓',
-      askSavedToast: 'Saved question to notes'
+      askSavedToast: 'Saved question to notes',
+      fbLabel: 'AI Note',
+      fbStatusNormal: 'Normal',
+      fbStatusWatch: 'Watch',
+      fbStatusCheck: 'Check Ped.',
+      fbVerdict: 'Status',
+      fbManage: 'Care',
+      fbNext: 'Next',
+      fbRedFlag: 'Call Ped.',
+      fbLoading: 'Adding feedback…',
+      fbRetry: 'Get feedback',
+      fbRegen: 'Retry',
+      fbNoKey: 'Add AI key for auto-feedback'
     }
   };
 
