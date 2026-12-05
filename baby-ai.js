@@ -321,6 +321,7 @@
       .join('\n');
 
     const catalog = buildTopicCatalog(allStages).join('\n');
+    const trackerSummary = formatTrackerForPrompt(joyData.tracker);
     const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
     const langInstruction = isEn
       ? 'Write all JSON string values in concise, natural English.'
@@ -337,7 +338,7 @@ ${todayStr}
 - 생년월일: ${baby.birthDate || '미입력'} (${age ? age.label : '월령 미입력'})
 - 수유 방식: ${baby.feedingType || '미입력'}
 - 기본 메모: ${baby.basics || '없음'}
-
+${trackerSummary ? `\n[Baby Tracker 최근 수유·기저귀·성장 집계]\n${trackerSummary}\n` : ''}
 ${olderCount > 0 && joyData.synthesis && joyData.synthesis.profileSummary ? `[이전 누적 요약 (${olderCount}건의 오래된 기록 포함)]\n${joyData.synthesis.profileSummary}\n` : ''}
 
 [부모 누적 기록 (총 ${allNotes.length}건 중 최근 ${recentNotes.length}건, 오래된 순)]
@@ -502,6 +503,7 @@ ${catalog}
       })
       .join('\n');
 
+    const trackerSummary = formatTrackerForPrompt(joyData && joyData.tracker);
     const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
     const langRule = isEn
       ? 'Write the answer in concise, natural English.'
@@ -516,7 +518,7 @@ ${catalog}
 - 생년월일: ${baby.birthDate || '미입력'} (${age ? age.label : '월령 미입력'})
 - 수유 방식: ${baby.feedingType || '미입력'}
 - 기본 메모: ${baby.basics || '없음'}
-
+${trackerSummary ? `\n[Baby Tracker 최근 수유·기저귀·성장 집계]\n${trackerSummary}\n` : ''}
 [부모 누적 기록 (최근 ${recentNotes.length}건, 오래된 순)]
 ${formattedNotes || '(기록 없음)'}
 
@@ -723,6 +725,7 @@ ${langRule}
       })
       .join('\n');
 
+    const trackerSummary = formatTrackerForPrompt(joyData && joyData.tracker);
     const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
     const langInstruction = isEn
       ? 'Write all JSON string values in ultra-concise, natural English.'
@@ -736,7 +739,7 @@ ${langInstruction} (미국 육아 기준만 사용하며 한국 전용 제도·�
 - 기록 시점 월령: ${noteAge ? noteAge.label : '미입력'} (생년월일: ${baby.birthDate || '미입력'})
 - 수유 방식: ${baby.feedingType || '미입력'}
 - 기본 메모: ${baby.basics || '없음'}
-
+${trackerSummary ? `\n[Baby Tracker 최근 수유·기저귀·성장 집계]\n${trackerSummary}\n` : ''}
 [직전 참고 기록 (최대 12건)]
 ${contextNotes || '(없음)'}
 
@@ -806,16 +809,535 @@ ${targetNote.text}
     return { feedback: normalizeNoteFeedback(parsed, modelUsed), modelUsed };
   }
 
+  function formatHm(totalMin, isEn) {
+    const m = Math.round(Number(totalMin) || 0);
+    if (m <= 0) return isEn ? '0m' : '0분';
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    if (h === 0) return isEn ? `${rem}m` : `${rem}분`;
+    if (rem === 0) return isEn ? `${h}h` : `${h}시간`;
+    return isEn ? `${h}h ${rem}m` : `${h}시간 ${rem}분`;
+  }
+
+  function computeTrackerStats(tracker) {
+    const daysObj = (tracker && tracker.days && typeof tracker.days === 'object') ? tracker.days : {};
+    const allDays = Object.values(daysObj)
+      .filter((d) => d && d.date)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+    if (allDays.length === 0) return null;
+
+    const recentDays = allDays.slice(-7);
+    const completeDays = recentDays.filter((d) => !d.isPartial);
+    const baseDays = completeDays.length > 0 ? completeDays : recentDays;
+    const n = baseDays.length;
+
+    const sum = (arr, fn) => arr.reduce((acc, x) => acc + (Number(fn(x)) || 0), 0);
+
+    const totalFeeds = sum(baseDays, (d) => d.feedingCount);
+    const totalNursingMin = sum(baseDays, (d) => d.nursingMin);
+    const totalLeftMin = sum(baseDays, (d) => d.leftMin);
+    const totalRightMin = sum(baseDays, (d) => d.rightMin);
+    const totalBottleOz = sum(baseDays, (d) => d.bottleOz);
+    const totalBottleMl = sum(baseDays, (d) => d.bottleMl);
+    const feedCounts = baseDays.map((d) => Number(d.feedingCount) || 0);
+
+    const totalDiapers = sum(baseDays, (d) => d.diaperTotal);
+    const totalWet = sum(baseDays, (d) => (Number(d.diaperWet) || 0) + (Number(d.diaperMixed) || 0));
+    const totalDirty = sum(baseDays, (d) => (Number(d.diaperDirty) || 0) + (Number(d.diaperMixed) || 0));
+
+    const totalSleepMin = sum(baseDays, (d) => d.sleepMin);
+    const totalPumpingCount = sum(baseDays, (d) => d.pumpingCount);
+    const totalPumpingOz = sum(baseDays, (d) => d.pumpingOz);
+    const vitDDays = baseDays.filter((d) => d.vitaminD).length;
+
+    // Exact feeding intervals from feedTimes across recentDays (including partial day)
+    const feedTimestamps = [];
+    for (const d of recentDays) {
+      const times = Array.isArray(d.feedTimes) ? d.feedTimes : [];
+      for (const t of times) {
+        const m = String(t || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (!m) continue;
+        const hh = String(Number(m[1])).padStart(2, '0');
+        const mm = m[2];
+        const ts = new Date(`${d.date}T${hh}:${mm}:00`).getTime();
+        if (!isNaN(ts)) feedTimestamps.push({ ts, hour: Number(m[1]) });
+      }
+    }
+    feedTimestamps.sort((a, b) => a.ts - b.ts);
+
+    const gapsMin = [];
+    const dayGapsMin = [];
+    const nightGapsMin = [];
+    for (let i = 1; i < feedTimestamps.length; i++) {
+      const diffMin = Math.round((feedTimestamps[i].ts - feedTimestamps[i - 1].ts) / 60000);
+      if (diffMin >= 30 && diffMin <= 720) {
+        gapsMin.push(diffMin);
+        const prevH = feedTimestamps[i - 1].hour;
+        if (prevH >= 21 || prevH < 6) {
+          nightGapsMin.push(diffMin);
+        } else {
+          dayGapsMin.push(diffMin);
+        }
+      }
+    }
+
+    const avgIntervalMin = gapsMin.length > 0 ? Math.round(sum(gapsMin, (x) => x) / gapsMin.length) : null;
+    const avgDayGapMin = dayGapsMin.length > 0 ? Math.round(sum(dayGapsMin, (x) => x) / dayGapsMin.length) : null;
+    const avgNightGapMin = nightGapsMin.length > 0 ? Math.round(sum(nightGapsMin, (x) => x) / nightGapsMin.length) : null;
+    const longestStretchMin = gapsMin.length > 0 ? Math.max(...gapsMin) : null;
+    const longestNightStretchMin = nightGapsMin.length > 0 ? Math.max(...nightGapsMin) : null;
+
+    // Growth across all stored days
+    const weightRecords = allDays
+      .filter((d) => d.growth && Number(d.growth.weightKg) > 0)
+      .map((d) => ({ date: d.date, kg: Number(d.growth.weightKg), note: d.growth.note || '' }));
+    const lengthRecords = allDays
+      .filter((d) => d.growth && Number(d.growth.lengthCm) > 0)
+      .map((d) => ({ date: d.date, cm: Number(d.growth.lengthCm) }));
+    const headRecords = allDays
+      .filter((d) => d.growth && Number(d.growth.headCm) > 0)
+      .map((d) => ({ date: d.date, cm: Number(d.growth.headCm) }));
+
+    const latestWeight = weightRecords.length > 0 ? weightRecords[weightRecords.length - 1] : null;
+    const latestLength = lengthRecords.length > 0 ? lengthRecords[lengthRecords.length - 1] : null;
+    const latestHead = headRecords.length > 0 ? headRecords[headRecords.length - 1] : null;
+
+    let weightGainGPerDay = null;
+    let weightGainSpanDays = 0;
+    if (weightRecords.length >= 2) {
+      const last = weightRecords[weightRecords.length - 1];
+      // Prefer a comparison point 3–30 days earlier if available, else earliest record
+      const lastMs = new Date(`${last.date}T12:00:00`).getTime();
+      let ref = weightRecords[0];
+      for (let i = weightRecords.length - 2; i >= 0; i--) {
+        const diffD = Math.round((lastMs - new Date(`${weightRecords[i].date}T12:00:00`).getTime()) / 86400000);
+        if (diffD >= 3) {
+          ref = weightRecords[i];
+          break;
+        }
+      }
+      const span = Math.round((lastMs - new Date(`${ref.date}T12:00:00`).getTime()) / 86400000);
+      if (span >= 1) {
+        weightGainGPerDay = Math.round(((last.kg - ref.kg) * 1000) / span);
+        weightGainSpanDays = span;
+      }
+    }
+
+    const lrTotal = totalLeftMin + totalRightMin;
+
+    return {
+      totalDaysStored: allDays.length,
+      rangeStart: allDays[0].date,
+      rangeEnd: allDays[allDays.length - 1].date,
+      recentRangeStart: recentDays[0].date,
+      recentRangeEnd: recentDays[recentDays.length - 1].date,
+      completeDayCount: completeDays.length,
+      recentDays,
+      avgFeedsPerDay: Number((totalFeeds / n).toFixed(1)),
+      minFeeds: Math.min(...feedCounts),
+      maxFeeds: Math.max(...feedCounts),
+      avgNursingMinPerDay: Math.round(totalNursingMin / n),
+      avgMinPerFeed: totalFeeds > 0 && totalNursingMin > 0 ? Math.round(totalNursingMin / totalFeeds) : null,
+      leftPct: lrTotal > 0 ? Math.round((totalLeftMin / lrTotal) * 100) : null,
+      rightPct: lrTotal > 0 ? Math.round((totalRightMin / lrTotal) * 100) : null,
+      avgBottleOzPerDay: Number((totalBottleOz / n).toFixed(1)),
+      avgBottleMlPerDay: Math.round(totalBottleMl / n),
+      avgIntervalMin,
+      avgDayGapMin,
+      avgNightGapMin,
+      longestStretchMin,
+      longestNightStretchMin,
+      avgDiapersPerDay: Number((totalDiapers / n).toFixed(1)),
+      avgWetPerDay: Number((totalWet / n).toFixed(1)),
+      avgDirtyPerDay: Number((totalDirty / n).toFixed(1)),
+      avgSleepMinPerDay: Math.round(totalSleepMin / n),
+      avgPumpingPerDay: Number((totalPumpingCount / n).toFixed(1)),
+      avgPumpingOzPerDay: Number((totalPumpingOz / n).toFixed(1)),
+      vitDDays,
+      baseDayCount: n,
+      latestWeight,
+      latestLength,
+      latestHead,
+      weightGainGPerDay,
+      weightGainSpanDays
+    };
+  }
+
+  function formatTrackerForPrompt(tracker) {
+    const stats = computeTrackerStats(tracker);
+    if (!stats) return '';
+    const lines = [
+      `- 기간: ${stats.recentRangeStart} ~ ${stats.recentRangeEnd} (전체 누적 ${stats.totalDaysStored}일, 최근 완료일 ${stats.baseDayCount}일 평균)`
+    ];
+    const feedParts = [`일 평균 ${stats.avgFeedsPerDay}회 (최소 ${stats.minFeeds}~최대 ${stats.maxFeeds}회)`];
+    if (stats.avgNursingMinPerDay > 0) {
+      feedParts.push(`직수 일 ${formatHm(stats.avgNursingMinPerDay, false)}`);
+      if (stats.avgMinPerFeed) feedParts.push(`1회 평균 ${stats.avgMinPerFeed}분`);
+      if (stats.leftPct !== null) feedParts.push(`좌 ${stats.leftPct}% / 우 ${stats.rightPct}%`);
+    }
+    if (stats.avgBottleOzPerDay > 0) feedParts.push(`젖병 일 ${stats.avgBottleOzPerDay}oz`);
+    if (stats.avgBottleMlPerDay > 0) feedParts.push(`젖병 일 ${stats.avgBottleMlPerDay}ml`);
+    if (stats.avgIntervalMin) feedParts.push(`전체 평균 수유텀 ${formatHm(stats.avgIntervalMin, false)}`);
+    if (stats.avgDayGapMin) feedParts.push(`낮 평균 ${formatHm(stats.avgDayGapMin, false)}`);
+    if (stats.avgNightGapMin) feedParts.push(`밤 평균 ${formatHm(stats.avgNightGapMin, false)}`);
+    if (stats.longestNightStretchMin || stats.longestStretchMin) {
+      feedParts.push(`최장 수유텀 ${formatHm(stats.longestNightStretchMin || stats.longestStretchMin, false)}`);
+    }
+    lines.push(`- 수유: ${feedParts.join(', ')}`);
+
+    lines.push(
+      `- 기저귀: 일 평균 ${stats.avgDiapersPerDay}회 (소변 포함 ${stats.avgWetPerDay}회/일, 대변 포함 ${stats.avgDirtyPerDay}회/일)`
+    );
+
+    if (stats.avgSleepMinPerDay > 0) {
+      lines.push(`- 수면 기록: 일 평균 ${formatHm(stats.avgSleepMinPerDay, false)}`);
+    }
+    if (stats.avgPumpingPerDay > 0) {
+      lines.push(`- 유축: 일 평균 ${stats.avgPumpingPerDay}회${stats.avgPumpingOzPerDay > 0 ? ` (${stats.avgPumpingOzPerDay}oz)` : ''}`);
+    }
+    if (stats.vitDDays > 0) {
+      lines.push(`- 비타민D 기록: 최근 ${stats.baseDayCount}일 중 ${stats.vitDDays}일`);
+    }
+
+    const growthParts = [];
+    if (stats.latestWeight) {
+      growthParts.push(
+        `체중 ${stats.latestWeight.kg}kg (${stats.latestWeight.date}${stats.latestWeight.note ? ', ' + stats.latestWeight.note : ''})`
+      );
+    }
+    if (stats.weightGainGPerDay !== null) {
+      growthParts.push(`최근 ${stats.weightGainSpanDays}일간 일평균 ${stats.weightGainGPerDay > 0 ? '+' : ''}${stats.weightGainGPerDay}g/일`);
+    }
+    if (stats.latestLength) growthParts.push(`키 ${stats.latestLength.cm}cm (${stats.latestLength.date})`);
+    if (stats.latestHead) growthParts.push(`두위 ${stats.latestHead.cm}cm (${stats.latestHead.date})`);
+    if (growthParts.length > 0) {
+      lines.push(`- 성장 측정: ${growthParts.join(' · ')}`);
+    }
+    return lines.join('\n');
+  }
+
+  function normalizeParsedDay(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const dateStr = String(raw.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+    const num = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    };
+    const feedTimes = Array.isArray(raw.feedTimes)
+      ? raw.feedTimes
+          .map((t) => String(t || '').trim())
+          .filter((t) => /^\d{1,2}:\d{2}$/.test(t))
+          .map((t) => {
+            const [h, m] = t.split(':');
+            return `${String(Number(h)).padStart(2, '0')}:${m}`;
+          })
+          .sort()
+      : [];
+    const g = raw.growth && typeof raw.growth === 'object' ? raw.growth : {};
+    const weightKg = Number(g.weightKg) > 0 ? Number(Number(g.weightKg).toFixed(3)) : null;
+    const lengthCm = Number(g.lengthCm) > 0 ? Number(Number(g.lengthCm).toFixed(1)) : null;
+    const headCm = Number(g.headCm) > 0 ? Number(Number(g.headCm).toFixed(1)) : null;
+    const growthNote = typeof g.note === 'string' ? g.note.trim().slice(0, 80) : '';
+    const notableNotes = Array.isArray(raw.notableNotes)
+      ? raw.notableNotes.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 6)
+      : [];
+
+    return {
+      date: dateStr,
+      isPartial: Boolean(raw.isPartial),
+      feedingCount: Math.round(num(raw.feedingCount)),
+      nursingMin: Math.round(num(raw.nursingMin)),
+      leftMin: Math.round(num(raw.leftMin)),
+      rightMin: Math.round(num(raw.rightMin)),
+      bottleOz: Number(num(raw.bottleOz).toFixed(2)),
+      bottleMl: Math.round(num(raw.bottleMl)),
+      feedTimes,
+      diaperTotal: Math.round(num(raw.diaperTotal)),
+      diaperWet: Math.round(num(raw.diaperWet)),
+      diaperDirty: Math.round(num(raw.diaperDirty)),
+      diaperMixed: Math.round(num(raw.diaperMixed)),
+      diaperDry: Math.round(num(raw.diaperDry)),
+      sleepMin: Math.round(num(raw.sleepMin)),
+      sleepCount: Math.round(num(raw.sleepCount)),
+      pumpingCount: Math.round(num(raw.pumpingCount)),
+      pumpingOz: Number(num(raw.pumpingOz).toFixed(2)),
+      vitaminD: Boolean(raw.vitaminD),
+      growth: weightKg || lengthCm || headCm ? { weightKg, lengthCm, headCm, note: growthNote } : null,
+      notableNotes,
+      updatedAt: new Date().toISOString()
+    };
+  }
+
+  async function parseBabyTrackerPdf(file, cfg) {
+    if (!cfg || !cfg.apiKey) {
+      throw new Error('설정에서 AI API 키를 먼저 입력해 주세요.');
+    }
+    if (cfg.provider === 'openai') {
+      throw new Error('PDF 자동 분석은 현재 Google Gemini API 키에서 지원합니다.');
+    }
+    if (!file) {
+      throw new Error('PDF 파일을 선택해 주세요.');
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      throw new Error('PDF 파일 크기는 15MB 이하만 업로드할 수 있습니다.');
+    }
+
+    const base64Pdf = await blobToBase64(file);
+    const prompt = `Extract daily baby tracking records from this Baby Tracker PDF report into strict JSON.
+Read EVERY daily table section (e.g., "Sun, November 29, 2026" ... through the final day) and its summary lines.
+
+Rules:
+1. Convert every day header into "YYYY-MM-DD".
+2. Use the daily summary lines (Nursing total min, Left/Right min, feeding count, Bottle oz/ml, Diaper wet/dirty/mixed/dry, Sleep, Pumping) AND the individual event rows.
+3. For \`feedTimes\`, list every Feeding start time on that day in 24-hour "HH:MM" format (e.g. "2:15 AM" -> "02:15", "1:30 PM" -> "13:30", "12:10 AM" -> "00:10").
+4. Set \`isPartial: true\` ONLY for the very last day of the report if the report was exported mid-day (e.g., last logged event is before 18:00 / 6:00 PM AND count is clearly much lower than other days); otherwise \`false\`.
+5. For \`growth\`, extract any Weight (convert lb/oz to kg if needed, or keep kg), Length (cm), Head size (cm), and short condition note (e.g. "naked", "clothed") on that day. Omit or set null if no growth entry on that day.
+6. Set \`vitaminD: true\` if Vitamin D / Medication vitamin D is logged on that day.
+7. In \`notableNotes\`, include up to 4 short notable notes from the right column (e.g. bath, unusually large stool, spit-up, medication); ignore routine wash/bidet notes.
+8. Do NOT invent any data not present in the PDF. Return strictly valid JSON only.
+
+Output JSON schema:
+{
+  "rangeStart": "YYYY-MM-DD",
+  "rangeEnd": "YYYY-MM-DD",
+  "days": [
+    {
+      "date": "YYYY-MM-DD",
+      "isPartial": false,
+      "feedingCount": 8,
+      "nursingMin": 240,
+      "leftMin": 120,
+      "rightMin": 120,
+      "bottleOz": 0,
+      "bottleMl": 0,
+      "feedTimes": ["02:00", "05:00"],
+      "diaperTotal": 9,
+      "diaperWet": 4,
+      "diaperDirty": 3,
+      "diaperMixed": 2,
+      "diaperDry": 0,
+      "sleepMin": 0,
+      "sleepCount": 0,
+      "pumpingCount": 0,
+      "pumpingOz": 0,
+      "vitaminD": true,
+      "growth": { "weightKg": 3.8, "lengthCm": 52, "headCm": 36, "note": "naked" },
+      "notableNotes": ["bath"]
+    }
+  ]
+}`;
+
+    const { json, modelUsed } = await callGeminiWithFallback(cfg.apiKey, cfg.agentModel || 'gemini-3.8-flash', {
+      contents: [
+        {
+          parts: [
+            { text: prompt },
+            { inline_data: { mime_type: 'application/pdf', data: base64Pdf } }
+          ]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json'
+      }
+    });
+
+    const rawText = extractGeminiText(json);
+    const parsed = parseJsonSafely(rawText);
+    const days = Array.isArray(parsed && parsed.days)
+      ? parsed.days.map(normalizeParsedDay).filter(Boolean)
+      : [];
+
+    if (days.length === 0) {
+      throw new Error('PDF에서 일별 기록을 찾지 못했습니다. Baby Tracker 리포트 PDF인지 확인해 주세요.');
+    }
+
+    days.sort((a, b) => a.date.localeCompare(b.date));
+    return {
+      rangeStart: days[0].date,
+      rangeEnd: days[days.length - 1].date,
+      days,
+      modelUsed,
+      usage: extractGeminiUsage(json)
+    };
+  }
+
+  function normalizeTrackerAnalysis(parsed, stats, modelUsed, usage) {
+    const clean = (v) => (typeof v === 'string' ? v.trim() : '');
+    const patterns = Array.isArray(parsed && parsed.patterns)
+      ? parsed.patterns
+          .filter((p) => p && (p.label || p.detail))
+          .slice(0, 4)
+          .map((p) => {
+            const st = String(p.status || '').trim().toLowerCase();
+            return {
+              label: clean(p.label),
+              status: st === 'check' || st === 'watch' || st === 'normal' ? st : 'normal',
+              detail: clean(p.detail)
+            };
+          })
+      : [];
+    const tips = Array.isArray(parsed && parsed.tips)
+      ? parsed.tips.map((t) => clean(t)).filter(Boolean).slice(0, 3)
+      : [];
+
+    return {
+      generatedAt: new Date().toISOString(),
+      rangeStart: stats ? stats.recentRangeStart : '',
+      rangeEnd: stats ? stats.recentRangeEnd : '',
+      modelUsed: modelUsed || '',
+      usage: usage || null,
+      summary: clean(parsed && parsed.summary),
+      patterns,
+      nextShift: clean(parsed && parsed.nextShift),
+      tips
+    };
+  }
+
+  async function analyzeTrackerPatterns(joyData, cfg) {
+    if (!cfg || !cfg.apiKey) {
+      throw new Error('설정에서 AI API 키를 먼저 입력해 주세요.');
+    }
+    const stats = computeTrackerStats(joyData && joyData.tracker);
+    if (!stats) {
+      throw new Error('분석할 트래커 기록이 없습니다.');
+    }
+
+    const baby = (joyData && joyData.baby) || { name: '우리 아기' };
+    const babyLabel = baby.name || '우리 아기';
+    const age = calcBabyAge(baby.birthDate);
+    const trackerSummary = formatTrackerForPrompt(joyData.tracker);
+
+    const dailyLines = stats.recentDays
+      .map((d) => {
+        const g = d.growth
+          ? ` | 성장: ${[
+              d.growth.weightKg ? `${d.growth.weightKg}kg` : '',
+              d.growth.lengthCm ? `키 ${d.growth.lengthCm}cm` : '',
+              d.growth.headCm ? `두위 ${d.growth.headCm}cm` : ''
+            ]
+              .filter(Boolean)
+              .join(', ')}${d.growth.note ? `(${d.growth.note})` : ''}`
+          : '';
+        const notes = Array.isArray(d.notableNotes) && d.notableNotes.length > 0 ? ` | 메모: ${d.notableNotes.join(', ')}` : '';
+        return `- ${d.date}${d.isPartial ? ' (부분기록)' : ''}: 수유 ${d.feedingCount}회 (${formatHm(d.nursingMin, false)}, L ${d.leftMin}m / R ${d.rightMin}m, 시각: ${(d.feedTimes || []).join(', ')}) | 기저귀 ${d.diaperTotal}회 (소변${d.diaperWet}/대변${d.diaperDirty}/혼합${d.diaperMixed})${g}${notes}`;
+      })
+      .join('\n');
+
+    const recentNotes = (Array.isArray(joyData.notes) ? joyData.notes : [])
+      .slice(0, 10)
+      .reverse()
+      .map((n) => `- [${getLocalDateStr(n.createdAt)}] ${n.text}`)
+      .join('\n');
+
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
+    const langInstruction = isEn
+      ? 'Write all JSON string values in ultra-concise, natural English.'
+      : '모든 JSON 텍스트 값은 아주 간결하고 밀도 높은 한국어로 작성하세요.';
+
+    const prompt = `당신은 미국소아과학회(AAP), CDC, WHO 기준에 근거해 Baby Tracker 일별 수유·기저귀·성장 데이터를 분석하는 소아과 육아 도우미입니다.
+${langInstruction} (미국 육아 기준만 사용. 미사여구·위로·단순 수치 반복 금지.)
+
+[아기 정보]
+- 이름: ${babyLabel}
+- 현재 월령: ${age ? age.label : '미입력'} (생년월일: ${baby.birthDate || '미입력'})
+- 수유 방식: ${baby.feedingType || '미입력'}
+- 기본 메모: ${baby.basics || '없음'}
+
+[트래커 집계 요약]
+${trackerSummary}
+
+[최근 일별 상세]
+${dailyLines}
+
+[최근 부모 메모 (참고용)]
+${recentNotes || '(없음)'}
+
+[작성 원칙 — 매우 중요]
+1. **초간결·고밀도**: 부모가 위 카드에서 이미 보는 숫자를 장황하게 다시 읊지 말고, **현재 월령 기준 정상 여부와 의미(해석)**만 짧게 쓰세요.
+2. **데이터 신뢰도 기준**:
+   - **수유 기록은 빠짐없이 100% 정확하게 기록**되어 있습니다. **수유텀(낮 평균 vs 밤 평균, 야간 최장 텀), 1회 수유시간, 일 횟수, 좌우 균형, 시간대 규칙성** 분석을 항상 최우선으로 포함하세요.
+   - 기저귀 기록은 약 95% 정확하며 연속 배변을 하나로 합치거나 간혹 누락될 수 있으므로, 소변/대변 횟수는 보수적 하한으로 참고하세요.
+   - 부분 기록일(\`(부분기록)\`)은 하루가 덜 끝난 날이므로 횟수 감소로 오해하지 마세요. 체중 비교 시 옷/기저귀 착용 메모가 있으면 감안해 해석하세요.
+3. \`summary\`: 전체 패턴 핵심 요약 1~2문장(수유텀·수유 리듬 중심).
+4. \`patterns\`: 3개 항목만 (\`수유텀 · 수유 패턴\`, \`배변 · 소변\`, \`성장 · 체중\` — 수면 기록이 있으면 최대 4개). 첫 번째 항목(\`수유텀 · 수유 패턴\`)은 낮/밤 수유텀, 1회 수유시간, 일 횟수·좌우 균형이 현재 월령에서 적절한지 명확히 2문장으로 쓰세요. 각 \`status\`는 \`normal\` / \`watch\` / \`check\`.
+5. \`nextShift\`: 현재 월령(${age ? age.label : '미입력'}) 기준 앞으로 1~3주 사이 **수유텀·수유시간·야간 통잠/수유 간격·배변 횟수**가 어떻게 바뀔지 1~2문장.
+6. \`tips\`: 지금 당장 참고할 구체적 관리 포인트 2~3개 (각 1문장).
+
+[출력 JSON 스키마 (반드시 순수 JSON만 출력)]
+{
+  "summary": "수유텀·전체 패턴 핵심 요약 1~2문장",
+  "patterns": [
+    { "label": "수유텀 · 수유 패턴", "status": "normal", "detail": "낮/밤 수유텀·1회 수유시간·일 횟수·좌우 균형 해석 2문장" },
+    { "label": "배변 · 소변", "status": "normal", "detail": "소변/대변 횟수·수분 충족 해석 1~2문장" },
+    { "label": "성장 · 체중", "status": "normal", "detail": "체중·키·두위 증가 추이 해석 1~2문장" }
+  ],
+  "nextShift": "앞으로 1~3주 예상되는 수유텀·패턴 변화 1~2문장",
+  "tips": ["실전 팁 1", "실전 팁 2"]
+}`;
+
+    if (cfg.provider === 'openai') {
+      const model = cfg.agentModel || 'gpt-4.1-mini';
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.25,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'You are a concise US pediatric (AAP/WHO) pattern analyst. Return strictly valid JSON.' },
+            { role: 'user', content: prompt }
+          ]
+        })
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`OpenAI 패턴 분석 오류 (${res.status}): ${errText.slice(0, 160)}`);
+      }
+      const json = await res.json();
+      const content = json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+      const parsed = parseJsonSafely(content);
+      const usage = json.usage
+        ? { inputTokens: json.usage.prompt_tokens || 0, outputTokens: json.usage.completion_tokens || 0 }
+        : null;
+      return { analysis: normalizeTrackerAnalysis(parsed, stats, model, usage), modelUsed: model, usage };
+    }
+
+    const { json, modelUsed } = await callGeminiWithFallback(cfg.apiKey, cfg.agentModel || 'gemini-3.8-flash', {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.25,
+        responseMimeType: 'application/json'
+      }
+    });
+
+    const rawText = extractGeminiText(json);
+    const parsed = parseJsonSafely(rawText);
+    const usage = extractGeminiUsage(json);
+    return { analysis: normalizeTrackerAnalysis(parsed, stats, modelUsed, usage), modelUsed, usage };
+  }
+
   window.JoyAI = {
     NOTE_FEEDBACK_SINCE,
     getLocalDateStr,
     isFeedbackEligible,
+    formatHm,
     calcBabyAge,
     startRecording,
     transcribeAudio,
     synthesizeJoyGuide,
     askBabyQuestion,
     generateNoteFeedback,
+    computeTrackerStats,
+    formatTrackerForPrompt,
+    parseBabyTrackerPdf,
+    analyzeTrackerPatterns,
     fetchAvailableModels
   };
 })();

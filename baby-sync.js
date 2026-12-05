@@ -72,6 +72,65 @@
     }
   }
 
+  function createEmptyTracker() {
+    return {
+      days: {},
+      uploads: [],
+      analysis: null
+    };
+  }
+
+  function mergeTracker(localTracker, remoteTracker) {
+    if (!localTracker && !remoteTracker) return createEmptyTracker();
+    const lt = localTracker || createEmptyTracker();
+    const rt = remoteTracker || createEmptyTracker();
+
+    const days = {};
+    const allDates = new Set([
+      ...Object.keys((rt.days && typeof rt.days === 'object') ? rt.days : {}),
+      ...Object.keys((lt.days && typeof lt.days === 'object') ? lt.days : {})
+    ]);
+
+    for (const date of allDates) {
+      const ld = lt.days && lt.days[date];
+      const rd = rt.days && rt.days[date];
+      if (ld && !rd) {
+        days[date] = ld;
+      } else if (!ld && rd) {
+        days[date] = rd;
+      } else if (ld && rd) {
+        // Prefer complete day over partial day; otherwise prefer newer updatedAt
+        if (!ld.isPartial && rd.isPartial) {
+          days[date] = ld;
+        } else if (ld.isPartial && !rd.isPartial) {
+          days[date] = rd;
+        } else {
+          const lTs = new Date(ld.updatedAt || 0).getTime();
+          const rTs = new Date(rd.updatedAt || 0).getTime();
+          days[date] = lTs >= rTs ? ld : rd;
+        }
+      }
+    }
+
+    const uploadMap = new Map();
+    for (const u of [...(Array.isArray(rt.uploads) ? rt.uploads : []), ...(Array.isArray(lt.uploads) ? lt.uploads : [])]) {
+      if (u && u.id) uploadMap.set(u.id, u);
+    }
+    const uploads = Array.from(uploadMap.values()).sort(
+      (a, b) => new Date(b.uploadedAt || 0).getTime() - new Date(a.uploadedAt || 0).getTime()
+    );
+
+    const lAnTs = lt.analysis ? new Date(lt.analysis.generatedAt || 0).getTime() : 0;
+    const rAnTs = rt.analysis ? new Date(rt.analysis.generatedAt || 0).getTime() : 0;
+    const analysis = lAnTs >= rAnTs ? lt.analysis : rt.analysis;
+
+    return {
+      days,
+      uploads,
+      analysis: analysis || null
+    };
+  }
+
   function createEmptyJoyData(babyBasics) {
     return {
       version: 1,
@@ -84,7 +143,8 @@
       },
       notes: [],
       deletedIds: [],
-      synthesis: null
+      synthesis: null,
+      tracker: createEmptyTracker()
     };
   }
 
@@ -147,7 +207,8 @@
       baby: newer.baby || localData.baby || remoteData.baby,
       notes: mergedNotes,
       deletedIds: Array.from(deletedSet),
-      synthesis: latestSynthesis || null
+      synthesis: latestSynthesis || null,
+      tracker: mergeTracker(localData.tracker, remoteData.tracker)
     };
   }
 
@@ -325,6 +386,8 @@
     loadLocalEncCache,
     saveLocalEncCache,
     createEmptyJoyData,
+    createEmptyTracker,
+    mergeTracker,
     mergeJoyData,
     fetchRemoteEncrypted,
     pushEncryptedToGithub,

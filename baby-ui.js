@@ -9,9 +9,10 @@
     data: null, // decrypted Joy object
     config: window.JoySync.loadDeviceConfig(),
     lockedMode: 'unlock', // 'unlock' | 'setup' | 'pair'
+    activeTab: 'guide', // 'guide' | 'pattern' | 'notes'
     showSettings: false,
     notesQuery: '',
-    notesLimit: 5,
+    notesLimit: 10,
     editingNoteId: null,
     draftText: '',
     draftSource: 'text',
@@ -33,7 +34,10 @@
     feedbackLoadingIds: new Set(),
     feedbackErrors: {},
     feedbackAttemptedIds: new Set(),
-    backfillRunning: false
+    backfillRunning: false,
+    pdfUploading: false,
+    pdfAnalyzing: false,
+    pdfError: ''
   };
 
   let hooks = {
@@ -192,7 +196,7 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
       if (!joyState.unlocked || !joyState.config.githubToken || !joyState.config.githubRepo) return;
-      if (joyState.saving || joyState.synthesizing || joyState.asking || joyState.recording || joyState.editingNoteId || joyState.showSettings || joyState.draftText.trim() || joyState.askDraft.trim() || joyState.feedbackLoadingIds.size > 0) return;
+      if (joyState.saving || joyState.synthesizing || joyState.asking || joyState.recording || joyState.editingNoteId || joyState.showSettings || joyState.draftText.trim() || joyState.askDraft.trim() || joyState.feedbackLoadingIds.size > 0 || joyState.pdfUploading || joyState.pdfAnalyzing) return;
       if (Date.now() - joyState.lastAutoSyncAt < 30000) return;
       silentRefreshFromRemote();
     });
@@ -370,6 +374,87 @@
     }
   }
 
+  async function runTrackerAnalysis() {
+    if (!joyState.unlocked || !joyState.data) return;
+    if (!joyState.config.apiKey) {
+      joyState.showSettings = true;
+      joyState.statusError = '패턴 분석을 실행하려면 설정에서 AI API 키를 먼저 입력해 주세요.';
+      rerenderIfActive();
+      return;
+    }
+    joyState.pdfAnalyzing = true;
+    joyState.pdfError = '';
+    rerenderIfActive();
+    try {
+      const { analysis } = await window.JoyAI.analyzeTrackerPatterns(joyState.data, joyState.config);
+      if (!joyState.data.tracker) {
+        joyState.data.tracker = window.JoySync.createEmptyTracker();
+      }
+      joyState.data.tracker.analysis = analysis;
+      await persistData('패턴 분석을 업데이트했습니다');
+    } catch (err) {
+      joyState.pdfError = (err && err.message) || '패턴 분석에 실패했습니다.';
+    } finally {
+      joyState.pdfAnalyzing = false;
+      rerenderIfActive();
+    }
+  }
+
+  async function handlePdfUpload(file) {
+    if (!file || !joyState.unlocked || !joyState.data) return;
+    if (!joyState.config.apiKey) {
+      joyState.showSettings = true;
+      joyState.statusError = 'PDF 분석을 사용하려면 설정에서 Gemini AI API 키를 먼저 입력해 주세요.';
+      rerenderIfActive();
+      return;
+    }
+
+    joyState.pdfUploading = true;
+    joyState.pdfAnalyzing = false;
+    joyState.pdfError = '';
+    rerenderIfActive();
+
+    try {
+      const parsed = await window.JoyAI.parseBabyTrackerPdf(file, joyState.config);
+      const incomingTracker = {
+        days: {},
+        uploads: [
+          {
+            id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            rangeStart: parsed.rangeStart,
+            rangeEnd: parsed.rangeEnd,
+            dayCount: parsed.days.length,
+            uploadedAt: new Date().toISOString()
+          }
+        ],
+        analysis: null
+      };
+      for (const d of parsed.days) {
+        incomingTracker.days[d.date] = d;
+      }
+
+      joyState.data.tracker = window.JoySync.mergeTracker(incomingTracker, joyState.data.tracker);
+      joyState.pdfUploading = false;
+      joyState.pdfAnalyzing = true;
+      rerenderIfActive();
+
+      try {
+        const { analysis } = await window.JoyAI.analyzeTrackerPatterns(joyState.data, joyState.config);
+        joyState.data.tracker.analysis = analysis;
+      } catch (anErr) {
+        joyState.pdfError = `PDF 데이터(${parsed.days.length}일)는 저장했지만 AI 분석에 실패했습니다: ${(anErr && anErr.message) || ''}`;
+      }
+
+      await persistData(`${parsed.days.length}일 기록을 반영했습니다 (${parsed.rangeStart.slice(5)} ~ ${parsed.rangeEnd.slice(5)})`);
+    } catch (err) {
+      joyState.pdfError = (err && err.message) || 'PDF 읽기에 실패했습니다.';
+    } finally {
+      joyState.pdfUploading = false;
+      joyState.pdfAnalyzing = false;
+      rerenderIfActive();
+    }
+  }
+
   async function persistData(toastMsg) {
     joyState.saving = true;
     joyState.statusError = '';
@@ -521,14 +606,15 @@
           throw new Error('녹음된 음성이 너무 짧습니다.');
         }
         const babyName = getBabyName();
-        const { text } = await window.JoyAI.transcribeAudio(blob, mimeType, joyState.config, babyName);
+        const { text, modelUsed } = await window.JoyAI.transcribeAudio(blob, mimeType, joyState.config, babyName);
+        const modelTag = modelUsed ? ` (${modelUsed})` : '';
         if (activeTarget === 'ask') {
           joyState.askDraft = joyState.askDraft ? `${joyState.askDraft}\n${text}` : text;
-          hooks.showToast('질문을 텍스트로 변환했습니다. 확인 후 물어보기를 누르세요.');
+          hooks.showToast(`질문을 텍스트로 변환했습니다${modelTag}`);
         } else {
           joyState.draftText = joyState.draftText ? `${joyState.draftText}\n${text}` : text;
           joyState.draftSource = 'voice';
-          hooks.showToast('음성을 텍스트로 변환했습니다. 확인 후 저장해 주세요.');
+          hooks.showToast(`음성을 텍스트로 변환했습니다${modelTag}`);
         }
       } catch (err) {
         if (activeTarget === 'ask') {
@@ -880,6 +966,201 @@
     `;
   }
 
+  function renderPatternTabHtml(data) {
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
+    const tracker = data.tracker || window.JoySync.createEmptyTracker();
+    const stats = window.JoyAI.computeTrackerStats(tracker);
+    const analysis = tracker.analysis;
+    const busy = joyState.pdfUploading || joyState.pdfAnalyzing;
+    const uploadCount = Array.isArray(tracker.uploads) ? tracker.uploads.length : 0;
+
+    const uploadCard = `
+      <section class="block">
+        <div class="joy-card joy-upload-bar">
+          <div class="joy-upload-info">
+            <div class="joy-focus-title" style="margin-bottom:2px">${escapeHtml(tr('trkUploadTitle'))}</div>
+            <p class="joy-hint" style="margin:0">${escapeHtml(tr('trkUploadHint'))}</p>
+          </div>
+          <div class="joy-upload-actions">
+            <input type="file" id="joy-pdf-input" accept="application/pdf,.pdf" hidden />
+            <button type="button" id="joy-pdf-btn" class="joy-primary-btn" ${busy ? 'disabled' : ''}>
+              ${joyState.pdfUploading ? escapeHtml(tr('trkUploading')) : joyState.pdfAnalyzing ? escapeHtml(tr('trkAnalyzing')) : escapeHtml(tr('trkUploadBtn'))}
+            </button>
+            ${stats ? `
+              <button type="button" id="joy-reanalyze-tracker" class="action-btn" ${busy ? 'disabled' : ''}>
+                ${escapeHtml(tr('trkReanalyze'))}
+              </button>
+            ` : ''}
+          </div>
+        </div>
+        ${joyState.pdfError ? `<div class="joy-error" style="margin-top:10px;margin-bottom:0">${escapeHtml(joyState.pdfError)}</div>` : ''}
+      </section>
+    `;
+
+    if (!stats) {
+      return `
+        ${uploadCard}
+        <section class="block">
+          <div class="joy-card">
+            <p class="joy-hint" style="margin:0">${escapeHtml(tr('trkEmptyHint'))}</p>
+          </div>
+        </section>
+      `;
+    }
+
+    const fmtHm = (m) => window.JoyAI.formatHm(m, isEn);
+    const fmtShortDate = (dStr) => {
+      const p = String(dStr || '').split('-');
+      return p.length === 3 ? `${Number(p[1])}/${Number(p[2])}` : dStr;
+    };
+
+    const intervalSubParts = [];
+    if (stats.avgDayGapMin && stats.avgNightGapMin) {
+      intervalSubParts.push(tr('trkDayNightGap', { d: fmtHm(stats.avgDayGapMin), n: fmtHm(stats.avgNightGapMin) }));
+    }
+    if (stats.longestNightStretchMin || stats.longestStretchMin) {
+      intervalSubParts.push(tr('trkMaxGap', { m: fmtHm(stats.longestNightStretchMin || stats.longestStretchMin) }));
+    }
+
+    const feedSubParts = [];
+    if (stats.avgNursingMinPerDay > 0) feedSubParts.push(fmtHm(stats.avgNursingMinPerDay));
+    if (stats.avgMinPerFeed && stats.leftPct !== null) {
+      feedSubParts.push(tr('trkFeedSub', { m: stats.avgMinPerFeed, l: stats.leftPct, r: stats.rightPct }));
+    } else if (stats.avgMinPerFeed) {
+      feedSubParts.push(`${stats.avgMinPerFeed}${isEn ? 'm/feed' : '분/회'}`);
+    }
+    if (stats.avgBottleOzPerDay > 0) feedSubParts.push(`Bottle ${stats.avgBottleOzPerDay}oz`);
+
+    const growthSubParts = [];
+    if (stats.weightGainGPerDay !== null) {
+      const sign = stats.weightGainGPerDay > 0 ? '+' : '';
+      growthSubParts.push(tr('trkGrowthGain', { d: stats.weightGainSpanDays, g: `${sign}${stats.weightGainGPerDay}` }));
+    }
+    if (stats.latestLength) growthSubParts.push(`${isEn ? 'L' : '키'} ${stats.latestLength.cm}cm`);
+    if (stats.latestHead) growthSubParts.push(`${isEn ? 'HC' : '두위'} ${stats.latestHead.cm}cm`);
+
+    const recentDesc = stats.recentDays.slice().reverse();
+
+    return `
+      ${uploadCard}
+
+      <!-- KPI Snapshot (4 focused cards) -->
+      <section class="block">
+        <div class="joy-kpi-grid">
+          <div class="joy-kpi-card joy-kpi-primary">
+            <div class="joy-kpi-label">${escapeHtml(tr('trkKpiInterval'))}</div>
+            <div class="joy-kpi-value">${stats.avgIntervalMin ? escapeHtml(fmtHm(stats.avgIntervalMin)) : '—'}</div>
+            <div class="joy-kpi-sub">${escapeHtml(intervalSubParts.join(' · ') || '—')}</div>
+          </div>
+          <div class="joy-kpi-card">
+            <div class="joy-kpi-label">${escapeHtml(tr('trkKpiFeed'))}</div>
+            <div class="joy-kpi-value">${escapeHtml(String(stats.avgFeedsPerDay))}${isEn ? '×' : '회'}</div>
+            <div class="joy-kpi-sub">${escapeHtml(feedSubParts.join(' · ') || '—')}</div>
+          </div>
+          <div class="joy-kpi-card">
+            <div class="joy-kpi-label">${escapeHtml(tr('trkKpiDiaper'))}</div>
+            <div class="joy-kpi-value">${escapeHtml(String(stats.avgDiapersPerDay))}${isEn ? '×' : '회'}</div>
+            <div class="joy-kpi-sub">${escapeHtml(tr('trkDiaperSub', { w: stats.avgWetPerDay, d: stats.avgDirtyPerDay }))}</div>
+          </div>
+          <div class="joy-kpi-card">
+            <div class="joy-kpi-label">${escapeHtml(tr('trkKpiGrowth'))}</div>
+            <div class="joy-kpi-value">${stats.latestWeight ? `${escapeHtml(String(stats.latestWeight.kg))} kg` : '—'}</div>
+            <div class="joy-kpi-sub">${escapeHtml(growthSubParts.join(' · ') || (stats.latestWeight ? fmtShortDate(stats.latestWeight.date) : '—'))}</div>
+          </div>
+        </div>
+        <div class="joy-meta-foot" style="margin-top:8px">${escapeHtml(tr('trkCompleteNote', { n: stats.baseDayCount }))}</div>
+      </section>
+
+      <!-- Concise AI Pattern Analysis -->
+      ${analysis ? `
+        <section class="block">
+          <h2 class="block-heading">${escapeHtml(tr('trkAiHeading'))}</h2>
+          ${analysis.summary ? `<div class="tldr-box" style="margin-bottom:14px">${escapeHtml(analysis.summary)}</div>` : ''}
+          ${Array.isArray(analysis.patterns) && analysis.patterns.length > 0 ? `
+            <div class="myth-list" style="margin-bottom:14px">
+              ${analysis.patterns.map((p) => {
+                const st = p.status === 'check' || p.status === 'watch' ? p.status : 'normal';
+                const badge = st === 'check' ? tr('fbStatusCheck') : st === 'watch' ? tr('fbStatusWatch') : tr('fbStatusNormal');
+                return `
+                  <div class="myth-card">
+                    <div class="joy-pattern-head">
+                      <span class="joy-focus-title" style="margin:0">${escapeHtml(p.label)}</span>
+                      <span class="joy-fb-badge joy-fb-${st}">${escapeHtml(badge)}</span>
+                    </div>
+                    <div class="fact-text">${escapeHtml(p.detail)}</div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
+          ${analysis.nextShift ? `
+            <div class="preview-box" style="margin-bottom:14px">
+              <div class="preview-label">${escapeHtml(tr('trkNextShift'))}</div>
+              <div>${escapeHtml(analysis.nextShift)}</div>
+            </div>
+          ` : ''}
+          ${Array.isArray(analysis.tips) && analysis.tips.length > 0 ? `
+            <div class="joy-card">
+              <div class="joy-focus-title" style="margin-bottom:6px">${escapeHtml(tr('trkTipsHeading'))}</div>
+              <ul class="guide-list" style="margin:0">
+                ${analysis.tips.map((tip) => `<li>${escapeHtml(tip)}</li>`).join('')}
+              </ul>
+            </div>
+          ` : ''}
+        </section>
+      ` : ''}
+
+      <!-- Compact Recent Daily Table -->
+      <section class="block">
+        <h2 class="block-heading">${escapeHtml(tr('trkDailyHeading'))}</h2>
+        <div class="joy-table-wrap">
+          <table class="joy-table">
+            <thead>
+              <tr>
+                <th>${escapeHtml(tr('trkColDate'))}</th>
+                <th>${escapeHtml(tr('trkColFeed'))}</th>
+                <th>${escapeHtml(tr('trkColInterval'))}</th>
+                <th>${escapeHtml(tr('trkColDiaper'))}</th>
+                <th>${escapeHtml(tr('trkColGrowth'))}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${recentDesc.map((d) => {
+                const wetCnt = (Number(d.diaperWet) || 0) + (Number(d.diaperMixed) || 0);
+                const dirtyCnt = (Number(d.diaperDirty) || 0) + (Number(d.diaperMixed) || 0);
+                const gParts = [];
+                if (d.growth && d.growth.weightKg) gParts.push(`${d.growth.weightKg}kg`);
+                if (d.growth && d.growth.lengthCm) gParts.push(`${d.growth.lengthCm}cm`);
+                if (d.growth && d.growth.headCm) gParts.push(`HC ${d.growth.headCm}`);
+                return `
+                  <tr class="${d.isPartial ? 'is-partial' : ''}">
+                    <td>
+                      <strong>${escapeHtml(fmtShortDate(d.date))}</strong>
+                      ${d.isPartial ? `<span class="joy-tag">${escapeHtml(tr('trkPartialTag'))}</span>` : ''}
+                    </td>
+                    <td>${escapeHtml(String(d.feedingCount || 0))}${isEn ? '×' : '회'}</td>
+                    <td>${d.nursingMin > 0 ? escapeHtml(fmtHm(d.nursingMin)) : (d.bottleOz > 0 ? `${escapeHtml(String(d.bottleOz))}oz` : '—')}</td>
+                    <td>${escapeHtml(String(d.diaperTotal || 0))} <span class="joy-td-muted">(${wetCnt}/${dirtyCnt})</span></td>
+                    <td>${gParts.length > 0 ? escapeHtml(gParts.join(' · ')) : '<span class="joy-td-muted">—</span>'}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="joy-meta-foot">
+          ${escapeHtml(tr('trkUploadsFoot', {
+            days: stats.totalDaysStored,
+            count: uploadCount || 1,
+            start: fmtShortDate(stats.rangeStart),
+            end: fmtShortDate(stats.rangeEnd)
+          }))}
+          ${analysis && analysis.generatedAt ? ` · ${escapeHtml(tr('lastUpdated'))}: ${escapeHtml(formatDateTime(analysis.generatedAt))}` : ''}
+        </div>
+      </section>
+    `;
+  }
+
   function renderUnlockedHtml() {
     const data = joyState.data;
     const baby = data.baby || { name: '우리 아기' };
@@ -888,6 +1169,8 @@
     const syn = data.synthesis;
     const updatePrompt = needsSynthesisUpdate();
     const allNotes = Array.isArray(data.notes) ? data.notes : [];
+    const trackerDaysCount = data.tracker && data.tracker.days ? Object.keys(data.tracker.days).length : 0;
+    const tab = joyState.activeTab || 'guide';
 
     const q = joyState.notesQuery.trim().toLowerCase();
     const filteredNotes = q
@@ -914,269 +1197,287 @@
 
       <h1 class="article-title">${escapeHtml(babyName)}${age ? ` · ${escapeHtml(age.label)}` : ''}</h1>
 
+      <div class="filter-row joy-subtabs" role="tablist">
+        <button type="button" class="filter-pill ${tab === 'guide' ? 'active' : ''}" data-baby-tab="guide">
+          ${escapeHtml(tr('babyTabGuide'))}
+        </button>
+        <button type="button" class="filter-pill ${tab === 'pattern' ? 'active' : ''}" data-baby-tab="pattern">
+          ${escapeHtml(tr('babyTabPattern'))}${trackerDaysCount > 0 ? ` (${trackerDaysCount})` : ''}
+        </button>
+        <button type="button" class="filter-pill ${tab === 'notes' ? 'active' : ''}" data-baby-tab="notes">
+          ${escapeHtml(tr('babyTabNotes'))}${allNotes.length > 0 ? ` (${allNotes.length})` : ''}
+        </button>
+      </div>
+
       ${joyState.statusError ? `<div class="joy-error">${escapeHtml(joyState.statusError)}</div>` : ''}
 
       ${joyState.showSettings ? renderSettingsPanel() : ''}
 
-      ${updatePrompt && !joyState.synthesizing ? `
-        <div class="joy-banner">
-          <span>${escapeHtml(updatePrompt)}</span>
-          <button type="button" id="joy-banner-sync" class="joy-banner-btn">${escapeHtml(tr('bannerUpdateBtn'))}</button>
-        </div>
-      ` : ''}
-
-      <!-- Block 1: Voice + Text Quick Note Composer -->
-      <section class="block">
-        <h2 class="block-heading">${escapeHtml(tr('composerHeading'))}</h2>
-        <div class="joy-card">
-          <div class="joy-composer-top">
-            <button
-              type="button"
-              id="joy-voice-btn"
-              class="joy-voice-btn ${joyState.recording && joyState.recordingTarget === 'note' ? 'is-recording' : ''}"
-              ${joyState.transcribing || (joyState.recording && joyState.recordingTarget !== 'note') ? 'disabled' : ''}
-            >
-              ${joyState.recording && joyState.recordingTarget === 'note'
-                ? `${escapeHtml(tr('voiceStop'))} (<span id="joy-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
-                : joyState.transcribing && joyState.recordingTarget === 'note'
-                  ? escapeHtml(tr('voiceTranscribing'))
-                  : escapeHtml(tr('voiceStart'))}
-            </button>
-            ${joyState.recording && joyState.recordingTarget === 'note' ? `<button type="button" id="joy-voice-cancel" class="action-btn">${escapeHtml(tr('cancel'))}</button>` : ''}
-
-            <div class="joy-author-switch" role="group" aria-label="Author">
-              <button type="button" class="joy-pill-sm ${joyState.config.author === '아빠' ? 'active' : ''}" data-set-author="아빠">${escapeHtml(tr('authorDad'))}</button>
-              <button type="button" class="joy-pill-sm ${joyState.config.author === '엄마' ? 'active' : ''}" data-set-author="엄마">${escapeHtml(tr('authorMom'))}</button>
-            </div>
+      ${tab === 'guide' ? `
+        ${updatePrompt && !joyState.synthesizing ? `
+          <div class="joy-banner">
+            <span>${escapeHtml(updatePrompt)}</span>
+            <button type="button" id="joy-banner-sync" class="joy-banner-btn">${escapeHtml(tr('bannerUpdateBtn'))}</button>
           </div>
-
-          <textarea
-            id="joy-draft-input"
-            class="joy-textarea"
-            rows="3"
-            placeholder="${escapeHtml(tr('draftPh'))}"
-          >${escapeHtml(joyState.draftText)}</textarea>
-
-          <div class="joy-composer-bottom">
-            <span class="joy-hint" style="margin:0">${escapeHtml(tr('archiveNoteHint'))}</span>
-            <button type="button" id="joy-save-note" class="joy-primary-btn" ${joyState.saving || joyState.transcribing ? 'disabled' : ''}>
-              ${joyState.saving ? escapeHtml(tr('saving')) : escapeHtml(tr('saveNote'))}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <!-- Block 2: Upcoming Changes & Schedule (Highest Priority) -->
-      ${syn ? `
-        ${syn.upcoming && syn.upcoming.length > 0 ? `
-          <section class="block">
-            <h2 class="block-heading">${escapeHtml(tr('upcomingHeading'))}</h2>
-            <div class="myth-list">
-              ${syn.upcoming.map((item) => {
-                const ref = findTopicTitle(item.relatedTopic);
-                return `
-                  <div class="preview-box">
-                    <div class="preview-label">${escapeHtml(item.timing || '')}${item.timing ? ' · ' : ''}${escapeHtml(item.title)}</div>
-                    <div>${escapeHtml(item.detail)}</div>
-                    ${ref ? `
-                      <button type="button" class="myth-source-link" data-joy-jump="${escapeHtml(ref.stageId)}/${escapeHtml(ref.topicId)}">
-                        ${escapeHtml(tr('studyAhead'))}: ${escapeHtml(ref.label)} →
-                      </button>
-                    ` : ''}
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          </section>
         ` : ''}
 
-        <!-- Block 3: Merged Personalized Action Points -->
-        ${(() => {
-          const points = Array.isArray(syn.actionPoints) && syn.actionPoints.length > 0
-            ? syn.actionPoints
-            : Array.isArray(syn.weeklyFocus)
-              ? syn.weeklyFocus
-              : [];
-          if (points.length === 0) return '';
-          return `
+        <!-- Upcoming Changes & Schedule (Highest Priority) -->
+        ${syn ? `
+          ${syn.upcoming && syn.upcoming.length > 0 ? `
             <section class="block">
-              <h2 class="block-heading">${escapeHtml(babyName)}${escapeHtml(tr('pointsHeadingSuffix'))}</h2>
+              <h2 class="block-heading">${escapeHtml(tr('upcomingHeading'))}</h2>
               <div class="myth-list">
-                ${points.map((item) => {
+                ${syn.upcoming.map((item) => {
                   const ref = findTopicTitle(item.relatedTopic);
                   return `
-                    <div class="myth-card">
-                      <div class="joy-focus-title">${escapeHtml(item.title)}</div>
-                      <div class="fact-text">${escapeHtml(item.detail)}</div>
+                    <div class="preview-box">
+                      <div class="preview-label">${escapeHtml(item.timing || '')}${item.timing ? ' · ' : ''}${escapeHtml(item.title)}</div>
+                      <div>${escapeHtml(item.detail)}</div>
                       ${ref ? `
                         <button type="button" class="myth-source-link" data-joy-jump="${escapeHtml(ref.stageId)}/${escapeHtml(ref.topicId)}">
-                          ${escapeHtml(tr('relatedGuide'))}: ${escapeHtml(ref.label)} →
+                          ${escapeHtml(tr('studyAhead'))}: ${escapeHtml(ref.label)} →
                         </button>
                       ` : ''}
                     </div>
                   `;
                 }).join('')}
               </div>
-              <div class="joy-meta-foot">
-                ${escapeHtml(tr('lastUpdated'))}: ${escapeHtml(formatDateTime(syn.generatedAt))}
-                ${syn.modelUsed ? ` · ${escapeHtml(syn.modelUsed)}` : ''}
-                ${syn.usage ? ` · ${escapeHtml(tr('tokensLabel'))} ${syn.usage.inputTokens.toLocaleString()}/${syn.usage.outputTokens.toLocaleString()}` : ''}
-              </div>
             </section>
-          `;
-        })()}
-      ` : `
+          ` : ''}
+
+          <!-- Merged Personalized Action Points -->
+          ${(() => {
+            const points = Array.isArray(syn.actionPoints) && syn.actionPoints.length > 0
+              ? syn.actionPoints
+              : Array.isArray(syn.weeklyFocus)
+                ? syn.weeklyFocus
+                : [];
+            if (points.length === 0) return '';
+            return `
+              <section class="block">
+                <h2 class="block-heading">${escapeHtml(babyName)}${escapeHtml(tr('pointsHeadingSuffix'))}</h2>
+                <div class="myth-list">
+                  ${points.map((item) => {
+                    const ref = findTopicTitle(item.relatedTopic);
+                    return `
+                      <div class="myth-card">
+                        <div class="joy-focus-title">${escapeHtml(item.title)}</div>
+                        <div class="fact-text">${escapeHtml(item.detail)}</div>
+                        ${ref ? `
+                          <button type="button" class="myth-source-link" data-joy-jump="${escapeHtml(ref.stageId)}/${escapeHtml(ref.topicId)}">
+                            ${escapeHtml(tr('relatedGuide'))}: ${escapeHtml(ref.label)} →
+                          </button>
+                        ` : ''}
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+                <div class="joy-meta-foot">
+                  ${escapeHtml(tr('lastUpdated'))}: ${escapeHtml(formatDateTime(syn.generatedAt))}
+                  ${syn.modelUsed ? ` · ${escapeHtml(syn.modelUsed)}` : ''}
+                  ${syn.usage ? ` · ${escapeHtml(tr('tokensLabel'))} ${syn.usage.inputTokens.toLocaleString()}/${syn.usage.outputTokens.toLocaleString()}` : ''}
+                </div>
+              </section>
+            `;
+          })()}
+        ` : `
+          <section class="block">
+            <div class="joy-card">
+              <p class="joy-hint" style="margin:0">${tr('emptySynthHint')}</p>
+            </div>
+          </section>
+        `}
+
+        <!-- Quick 1-Turn Ask AI -->
         <section class="block">
+          <h2 class="block-heading">${escapeHtml(tr('askHeading'))}</h2>
           <div class="joy-card">
-            <p class="joy-hint" style="margin:0">${tr('emptySynthHint')}</p>
+            ${joyState.askError ? `<div class="joy-error" style="margin-bottom:10px">${escapeHtml(joyState.askError)}</div>` : ''}
+            <textarea
+              id="joy-ask-input"
+              class="joy-textarea"
+              rows="2"
+              placeholder="${escapeHtml(tr('askPh'))}"
+            >${escapeHtml(joyState.askDraft)}</textarea>
+
+            <div class="joy-ask-bar">
+              <div class="joy-ask-left">
+                <button
+                  type="button"
+                  id="joy-ask-voice-btn"
+                  class="action-btn ${joyState.recording && joyState.recordingTarget === 'ask' ? 'is-recording-sm' : ''}"
+                  ${joyState.transcribing || joyState.asking || (joyState.recording && joyState.recordingTarget !== 'ask') ? 'disabled' : ''}
+                >
+                  ${joyState.recording && joyState.recordingTarget === 'ask'
+                    ? `${escapeHtml(tr('voiceStop'))} (<span id="joy-ask-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
+                    : joyState.transcribing && joyState.recordingTarget === 'ask'
+                      ? escapeHtml(tr('voiceTranscribing'))
+                      : escapeHtml(tr('askVoiceBtn'))}
+                </button>
+                ${joyState.recording && joyState.recordingTarget === 'ask' ? `<button type="button" id="joy-ask-voice-cancel" class="action-btn">${escapeHtml(tr('cancel'))}</button>` : ''}
+                ${joyState.config.provider !== 'openai' ? `
+                  <label class="joy-check-label">
+                    <input type="checkbox" id="joy-ask-search" ${joyState.askUseSearch ? 'checked' : ''} />
+                    <span>${escapeHtml(tr('askSearchToggle'))}</span>
+                  </label>
+                ` : ''}
+              </div>
+              <button type="button" id="joy-ask-submit" class="joy-primary-btn" ${joyState.asking || joyState.transcribing || joyState.recording ? 'disabled' : ''}>
+                ${joyState.asking ? escapeHtml(tr('askLoading')) : escapeHtml(tr('askSubmit'))}
+              </button>
+            </div>
+
+            ${joyState.askResult ? `
+              <div class="joy-ask-answer">
+                <div class="joy-ask-answer-body">${formatAnswerHtml(joyState.askResult.text)}</div>
+                ${joyState.askResult.sources && joyState.askResult.sources.length > 0 ? `
+                  <div class="joy-ask-sources">
+                    <span class="joy-ask-sources-label">${escapeHtml(tr('askSources'))}:</span>
+                    ${joyState.askResult.sources.map((s) => `
+                      <a href="${escapeHtml(s.uri)}" target="_blank" rel="noopener noreferrer" class="joy-source-pill">${escapeHtml(s.title)}</a>
+                    `).join('')}
+                  </div>
+                ` : ''}
+                ${joyState.askResult.searchFallbackNote ? `
+                  <div class="joy-hint" style="margin-top:6px">${escapeHtml(joyState.askResult.searchFallbackNote)}</div>
+                ` : ''}
+                <div class="joy-ask-foot">
+                  <span class="joy-meta-foot" style="margin:0">
+                    ${escapeHtml(joyState.askResult.modelUsed || '')}
+                    ${joyState.askResult.usedSearch ? ` · ${escapeHtml(tr('askSearchUsed'))}` : ''}
+                    ${joyState.askResult.usage ? ` · ${escapeHtml(tr('tokensLabel'))} ${joyState.askResult.usage.inputTokens.toLocaleString()}/${joyState.askResult.usage.outputTokens.toLocaleString()}` : ''}
+                  </span>
+                  <div class="joy-note-actions">
+                    <button type="button" id="joy-ask-save-note" class="joy-text-btn">${escapeHtml(tr('askSaveAsNote'))}</button>
+                    <button type="button" id="joy-ask-clear" class="joy-text-btn">${escapeHtml(tr('askClear'))}</button>
+                  </div>
+                </div>
+              </div>
+            ` : ''}
           </div>
         </section>
-      `}
+      ` : ''}
 
-      <!-- Block 4: Quick 1-Turn Ask AI (Right above Cumulative Notes) -->
-      <section class="block">
-        <h2 class="block-heading">${escapeHtml(tr('askHeading'))}</h2>
-        <div class="joy-card">
-          ${joyState.askError ? `<div class="joy-error" style="margin-bottom:10px">${escapeHtml(joyState.askError)}</div>` : ''}
-          <textarea
-            id="joy-ask-input"
-            class="joy-textarea"
-            rows="2"
-            placeholder="${escapeHtml(tr('askPh'))}"
-          >${escapeHtml(joyState.askDraft)}</textarea>
+      ${tab === 'pattern' ? renderPatternTabHtml(data) : ''}
 
-          <div class="joy-ask-bar">
-            <div class="joy-ask-left">
+      ${tab === 'notes' ? `
+        <!-- Quick Note Composer -->
+        <section class="block">
+          <h2 class="block-heading">${escapeHtml(tr('composerHeading'))}</h2>
+          <div class="joy-card">
+            <div class="joy-composer-top">
               <button
                 type="button"
-                id="joy-ask-voice-btn"
-                class="action-btn ${joyState.recording && joyState.recordingTarget === 'ask' ? 'is-recording-sm' : ''}"
-                ${joyState.transcribing || joyState.asking || (joyState.recording && joyState.recordingTarget !== 'ask') ? 'disabled' : ''}
+                id="joy-voice-btn"
+                class="joy-voice-btn ${joyState.recording && joyState.recordingTarget === 'note' ? 'is-recording' : ''}"
+                ${joyState.transcribing || (joyState.recording && joyState.recordingTarget !== 'note') ? 'disabled' : ''}
               >
-                ${joyState.recording && joyState.recordingTarget === 'ask'
-                  ? `${escapeHtml(tr('voiceStop'))} (<span id="joy-ask-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
-                  : joyState.transcribing && joyState.recordingTarget === 'ask'
+                ${joyState.recording && joyState.recordingTarget === 'note'
+                  ? `${escapeHtml(tr('voiceStop'))} (<span id="joy-rec-timer">${formatDuration(joyState.recordingSec)}</span>)`
+                  : joyState.transcribing && joyState.recordingTarget === 'note'
                     ? escapeHtml(tr('voiceTranscribing'))
-                    : escapeHtml(tr('askVoiceBtn'))}
+                    : escapeHtml(tr('voiceStart'))}
               </button>
-              ${joyState.recording && joyState.recordingTarget === 'ask' ? `<button type="button" id="joy-ask-voice-cancel" class="action-btn">${escapeHtml(tr('cancel'))}</button>` : ''}
-              ${joyState.config.provider !== 'openai' ? `
-                <label class="joy-check-label">
-                  <input type="checkbox" id="joy-ask-search" ${joyState.askUseSearch ? 'checked' : ''} />
-                  <span>${escapeHtml(tr('askSearchToggle'))}</span>
-                </label>
-              ` : ''}
-            </div>
-            <button type="button" id="joy-ask-submit" class="joy-primary-btn" ${joyState.asking || joyState.transcribing || joyState.recording ? 'disabled' : ''}>
-              ${joyState.asking ? escapeHtml(tr('askLoading')) : escapeHtml(tr('askSubmit'))}
-            </button>
-          </div>
+              ${joyState.recording && joyState.recordingTarget === 'note' ? `<button type="button" id="joy-voice-cancel" class="action-btn">${escapeHtml(tr('cancel'))}</button>` : ''}
 
-          ${joyState.askResult ? `
-            <div class="joy-ask-answer">
-              <div class="joy-ask-answer-body">${formatAnswerHtml(joyState.askResult.text)}</div>
-              ${joyState.askResult.sources && joyState.askResult.sources.length > 0 ? `
-                <div class="joy-ask-sources">
-                  <span class="joy-ask-sources-label">${escapeHtml(tr('askSources'))}:</span>
-                  ${joyState.askResult.sources.map((s) => `
-                    <a href="${escapeHtml(s.uri)}" target="_blank" rel="noopener noreferrer" class="joy-source-pill">${escapeHtml(s.title)}</a>
-                  `).join('')}
-                </div>
-              ` : ''}
-              ${joyState.askResult.searchFallbackNote ? `
-                <div class="joy-hint" style="margin-top:6px">${escapeHtml(joyState.askResult.searchFallbackNote)}</div>
-              ` : ''}
-              <div class="joy-ask-foot">
-                <span class="joy-meta-foot" style="margin:0">
-                  ${escapeHtml(joyState.askResult.modelUsed || '')}
-                  ${joyState.askResult.usedSearch ? ` · ${escapeHtml(tr('askSearchUsed'))}` : ''}
-                  ${joyState.askResult.usage ? ` · ${escapeHtml(tr('tokensLabel'))} ${joyState.askResult.usage.inputTokens.toLocaleString()}/${joyState.askResult.usage.outputTokens.toLocaleString()}` : ''}
-                </span>
-                <div class="joy-note-actions">
-                  <button type="button" id="joy-ask-save-note" class="joy-text-btn">${escapeHtml(tr('askSaveAsNote'))}</button>
-                  <button type="button" id="joy-ask-clear" class="joy-text-btn">${escapeHtml(tr('askClear'))}</button>
-                </div>
+              <div class="joy-author-switch" role="group" aria-label="Author">
+                <button type="button" class="joy-pill-sm ${joyState.config.author === '아빠' ? 'active' : ''}" data-set-author="아빠">${escapeHtml(tr('authorDad'))}</button>
+                <button type="button" class="joy-pill-sm ${joyState.config.author === '엄마' ? 'active' : ''}" data-set-author="엄마">${escapeHtml(tr('authorMom'))}</button>
               </div>
             </div>
-          ` : ''}
-        </div>
-      </section>
 
-      <!-- Block 5: Permanent Cumulative Notes Archive -->
-      <section class="block">
-        <div class="joy-archive-head">
-          <h2 class="block-heading" style="margin:0;border:none;padding:0">${escapeHtml(tr('archiveHeading', { n: allNotes.length }))}</h2>
-          <input
-            id="joy-notes-search"
-            class="joy-mini-search"
-            type="search"
-            value="${escapeHtml(joyState.notesQuery)}"
-            placeholder="${escapeHtml(tr('archiveSearchPh'))}"
-          />
-        </div>
-        <div class="nav-divider" style="margin:8px 0 12px"></div>
+            <textarea
+              id="joy-draft-input"
+              class="joy-textarea"
+              rows="3"
+              placeholder="${escapeHtml(tr('draftPh'))}"
+            >${escapeHtml(joyState.draftText)}</textarea>
 
-        ${visibleNotes.length === 0 ? `
-          <p class="joy-hint">${escapeHtml(q ? tr('archiveNoMatch') : tr('archiveEmpty'))}</p>
-        ` : `
-          <div class="myth-list">
-            ${visibleNotes.map((note) => {
-              const noteDateStr = window.JoyAI.getLocalDateStr(note.createdAt);
-              const noteAge = baby.birthDate && noteDateStr ? window.JoyAI.calcBabyAge(baby.birthDate, new Date(noteDateStr + 'T12:00:00')) : null;
-              const isEditing = joyState.editingNoteId === note.id;
-              const showFeedback = Boolean(note.feedback) || window.JoyAI.isFeedbackEligible(note) || joyState.feedbackLoadingIds.has(note.id);
+            <div class="joy-composer-bottom">
+              <span class="joy-hint" style="margin:0">${escapeHtml(tr('archiveNoteHint'))}</span>
+              <button type="button" id="joy-save-note" class="joy-primary-btn" ${joyState.saving || joyState.transcribing ? 'disabled' : ''}>
+                ${joyState.saving ? escapeHtml(tr('saving')) : escapeHtml(tr('saveNote'))}
+              </button>
+            </div>
+          </div>
+        </section>
 
-              if (isEditing) {
-                return `
-                  <div class="myth-card">
-                    <textarea id="joy-edit-textarea" class="joy-textarea" rows="3">${escapeHtml(note.text)}</textarea>
-                    <div class="joy-form-actions" style="margin-top:8px">
-                      <button type="button" class="joy-primary-btn" data-save-edit="${escapeHtml(note.id)}">${escapeHtml(tr('saveEditBtn'))}</button>
-                      <button type="button" class="action-btn" data-cancel-edit="1">${escapeHtml(tr('cancel'))}</button>
+        <!-- Permanent Cumulative Notes Archive -->
+        <section class="block">
+          <div class="joy-archive-head">
+            <h2 class="block-heading" style="margin:0;border:none;padding:0">${escapeHtml(tr('archiveHeading', { n: allNotes.length }))}</h2>
+            <input
+              id="joy-notes-search"
+              class="joy-mini-search"
+              type="search"
+              value="${escapeHtml(joyState.notesQuery)}"
+              placeholder="${escapeHtml(tr('archiveSearchPh'))}"
+            />
+          </div>
+          <div class="nav-divider" style="margin:8px 0 12px"></div>
+
+          ${visibleNotes.length === 0 ? `
+            <p class="joy-hint">${escapeHtml(q ? tr('archiveNoMatch') : tr('archiveEmpty'))}</p>
+          ` : `
+            <div class="myth-list">
+              ${visibleNotes.map((note) => {
+                const noteDateStr = window.JoyAI.getLocalDateStr(note.createdAt);
+                const noteAge = baby.birthDate && noteDateStr ? window.JoyAI.calcBabyAge(baby.birthDate, new Date(noteDateStr + 'T12:00:00')) : null;
+                const isEditing = joyState.editingNoteId === note.id;
+                const showFeedback = Boolean(note.feedback) || window.JoyAI.isFeedbackEligible(note) || joyState.feedbackLoadingIds.has(note.id);
+
+                if (isEditing) {
+                  return `
+                    <div class="myth-card">
+                      <textarea id="joy-edit-textarea" class="joy-textarea" rows="3">${escapeHtml(note.text)}</textarea>
+                      <div class="joy-form-actions" style="margin-top:8px">
+                        <button type="button" class="joy-primary-btn" data-save-edit="${escapeHtml(note.id)}">${escapeHtml(tr('saveEditBtn'))}</button>
+                        <button type="button" class="action-btn" data-cancel-edit="1">${escapeHtml(tr('cancel'))}</button>
+                      </div>
                     </div>
+                  `;
+                }
+
+                const noteMainHtml = `
+                  <div class="joy-note-main">
+                    <div class="joy-note-head">
+                      <div class="joy-note-meta">
+                        <span>${escapeHtml(formatDateTime(note.createdAt))}</span>
+                        ${noteAge && noteAge.days >= 0 ? `<span class="joy-tag">D+${noteAge.days}</span>` : ''}
+                        <span class="joy-tag">${escapeHtml(note.author || '')}</span>
+                        ${note.source === 'voice' ? `<span class="joy-tag joy-tag-voice">${escapeHtml(tr('voiceBadge'))}</span>` : ''}
+                        ${note.updatedAt && note.updatedAt !== note.createdAt ? `<span class="joy-edited">${escapeHtml(tr('editedBadge'))}</span>` : ''}
+                      </div>
+                      <div class="joy-note-actions">
+                        <button type="button" class="joy-text-btn" data-edit-note="${escapeHtml(note.id)}">${escapeHtml(tr('editBtn'))}</button>
+                        <button type="button" class="joy-text-btn joy-text-danger" data-delete-note="${escapeHtml(note.id)}">${escapeHtml(tr('deleteBtn'))}</button>
+                      </div>
+                    </div>
+                    <div class="joy-note-body">${escapeHtml(note.text).replace(/\n/g, '<br>')}</div>
                   </div>
                 `;
-              }
 
-              const noteMainHtml = `
-                <div class="joy-note-main">
-                  <div class="joy-note-head">
-                    <div class="joy-note-meta">
-                      <span>${escapeHtml(formatDateTime(note.createdAt))}</span>
-                      ${noteAge && noteAge.days >= 0 ? `<span class="joy-tag">D+${noteAge.days}</span>` : ''}
-                      <span class="joy-tag">${escapeHtml(note.author || '')}</span>
-                      ${note.source === 'voice' ? `<span class="joy-tag joy-tag-voice">${escapeHtml(tr('voiceBadge'))}</span>` : ''}
-                      ${note.updatedAt && note.updatedAt !== note.createdAt ? `<span class="joy-edited">${escapeHtml(tr('editedBadge'))}</span>` : ''}
-                    </div>
-                    <div class="joy-note-actions">
-                      <button type="button" class="joy-text-btn" data-edit-note="${escapeHtml(note.id)}">${escapeHtml(tr('editBtn'))}</button>
-                      <button type="button" class="joy-text-btn joy-text-danger" data-delete-note="${escapeHtml(note.id)}">${escapeHtml(tr('deleteBtn'))}</button>
-                    </div>
+                if (!showFeedback) {
+                  return `<div class="myth-card">${noteMainHtml}</div>`;
+                }
+
+                return `
+                  <div class="myth-card joy-note-with-fb">
+                    ${noteMainHtml}
+                    ${renderNoteFeedbackHtml(note)}
                   </div>
-                  <div class="joy-note-body">${escapeHtml(note.text).replace(/\n/g, '<br>')}</div>
-                </div>
-              `;
-
-              if (!showFeedback) {
-                return `<div class="myth-card">${noteMainHtml}</div>`;
-              }
-
-              return `
-                <div class="myth-card joy-note-with-fb">
-                  ${noteMainHtml}
-                  ${renderNoteFeedbackHtml(note)}
-                </div>
-              `;
-            }).join('')}
-          </div>
-
-          ${remainingCount > 0 ? `
-            <div style="margin-top:12px;text-align:center">
-              <button type="button" id="joy-load-more" class="action-btn">${escapeHtml(tr('loadMoreNotes', { n: remainingCount }))}</button>
+                `;
+              }).join('')}
             </div>
-          ` : ''}
-        `}
-      </section>
+
+            ${remainingCount > 0 ? `
+              <div style="margin-top:12px;text-align:center">
+                <button type="button" id="joy-load-more" class="action-btn">${escapeHtml(tr('loadMoreNotes', { n: remainingCount }))}</button>
+              </div>
+            ` : ''}
+          `}
+        </section>
+      ` : ''}
     `;
   }
 
@@ -1307,6 +1608,36 @@
       });
     }
 
+    // Unlocked sub-tabs
+    container.querySelectorAll('[data-baby-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.dataset.babyTab;
+        if (nextTab && nextTab !== joyState.activeTab) {
+          joyState.activeTab = nextTab;
+          renderView(container);
+        }
+      });
+    });
+
+    // Pattern tab: Baby Tracker PDF upload & re-analyze
+    const pdfBtn = container.querySelector('#joy-pdf-btn');
+    const pdfInput = container.querySelector('#joy-pdf-input');
+    if (pdfBtn && pdfInput) {
+      pdfBtn.addEventListener('click', () => {
+        pdfInput.value = '';
+        pdfInput.click();
+      });
+      pdfInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (file) handlePdfUpload(file);
+      });
+    }
+
+    const reanalyzeBtn = container.querySelector('#joy-reanalyze-tracker');
+    if (reanalyzeBtn) {
+      reanalyzeBtn.addEventListener('click', runTrackerAnalysis);
+    }
+
     // Unlocked controls
     const runBtn = container.querySelector('#joy-run-synthesis');
     if (runBtn) runBtn.addEventListener('click', runSynthesis);
@@ -1349,6 +1680,10 @@
         joyState.feedbackErrors = {};
         joyState.feedbackAttemptedIds = new Set();
         joyState.backfillRunning = false;
+        joyState.pdfUploading = false;
+        joyState.pdfAnalyzing = false;
+        joyState.pdfError = '';
+        joyState.activeTab = 'guide';
         joyState.lockedMode = 'unlock';
         hooks.onStateChange();
         renderView(container);
