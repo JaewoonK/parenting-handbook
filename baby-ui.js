@@ -416,11 +416,13 @@
 
     try {
       const parsed = await window.JoyAI.parseBabyTrackerPdf(file, joyState.config);
+      const rangeKey = `${parsed.rangeStart}_${parsed.rangeEnd}`;
       const incomingTracker = {
         days: {},
         uploads: [
           {
-            id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            id: `u_${rangeKey}`,
+            fileName: `tracker_${rangeKey}.pdf`,
             rangeStart: parsed.rangeStart,
             rangeEnd: parsed.rangeEnd,
             dayCount: parsed.days.length,
@@ -1629,6 +1631,7 @@
       });
       pdfInput.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files[0];
+        e.target.value = '';
         if (file) handlePdfUpload(file);
       });
     }

@@ -114,7 +114,13 @@
 
     const uploadMap = new Map();
     for (const u of [...(Array.isArray(rt.uploads) ? rt.uploads : []), ...(Array.isArray(lt.uploads) ? lt.uploads : [])]) {
-      if (u && u.id) uploadMap.set(u.id, u);
+      if (!u) continue;
+      const key = u.rangeStart && u.rangeEnd ? `${u.rangeStart}_${u.rangeEnd}` : u.id;
+      if (!key) continue;
+      const prev = uploadMap.get(key);
+      if (!prev || new Date(u.uploadedAt || 0).getTime() >= new Date(prev.uploadedAt || 0).getTime()) {
+        uploadMap.set(key, u);
+      }
     }
     const uploads = Array.from(uploadMap.values()).sort(
       (a, b) => new Date(b.uploadedAt || 0).getTime() - new Date(a.uploadedAt || 0).getTime()
