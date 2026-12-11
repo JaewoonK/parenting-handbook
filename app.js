@@ -200,6 +200,10 @@
     if (window.location.hash !== '#baby' && !opts.skipHash) {
       window.location.hash = '#baby';
     }
+    const currentStageId = window.JoyUI && window.JoyUI.getCurrentStageId ? window.JoyUI.getCurrentStageId() : null;
+    if (currentStageId) {
+      state.stageId = currentStageId;
+    }
     renderSidebar();
     const badge = window.JoyUI ? window.JoyUI.getSidebarBadge() : { title: tr('babyNavLockedTitle') };
     els.mobileStageLabel.textContent = tr('babyMobileStage');
@@ -900,7 +904,7 @@
   if (window.JoyUI) {
     window.JoyUI.init({
       onStateChange() {
-        if (state.view === 'home' && window.JoyUI.getCurrentStageId) {
+        if ((state.view === 'home' || state.view === 'joy') && window.JoyUI.getCurrentStageId) {
           const cur = window.JoyUI.getCurrentStageId();
           if (cur) state.stageId = cur;
         }

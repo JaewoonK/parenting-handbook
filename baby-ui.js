@@ -99,7 +99,7 @@
     }
     const age = window.JoyAI.calcBabyAge(joyState.data.baby.birthDate);
     if (!age || age.days < 0) return '0-1m';
-    if (age.days < 35) return '0-1m';
+    if (age.days < 30) return '0-1m';
     if (age.days < 120) return '1-3m';
     if (age.days < 210) return '4-6m';
     return '7-12m';
