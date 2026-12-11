@@ -205,6 +205,68 @@ window.PARENTING_STAGES_EN.push({
       ],
       preview: 'Starting solids (6 months), restaurants, and flights are the first big screen-time temptations. Packing silicone teethers, suction-cup toys, and board books makes it much easier to stay screen-free through 18–24 months.',
       redFlags: []
+    },
+    {
+      id: 'bilingual',
+      title: 'Bilingualism & Heritage Language (Korean at Home in the US)',
+      tldr: 'Both parents speaking 100% Korean at home (Minority Language at Home, mL@H) gives the highest active bilingual success rate (~96–97%). English catches up effortlessly in US preschool/school, whereas non-native English at home shrinks depth in both languages.',
+      myths: [
+        {
+          myth: 'Non-native parents should mix English at home early so their child does not fall behind in US preschool or kindergarten.',
+          fact: 'Non-native English input contributes less to vocabulary and grammar growth than native input and displaces rich heritage-language depth (Place & Hoff 2011). Let native teachers and peers teach English; keep home 100% Korean.'
+        },
+        {
+          myth: 'Raising a baby with two languages causes confusion and speech delay.',
+          fact: 'Bilingualism does NOT cause speech or language delay (ASHA / AAP). Bilingual babies hit first words and two-word combinations on the same timeline, and total vocabulary across both languages matches or exceeds monolingual norms.'
+        },
+        {
+          myth: 'Mixing Korean and English in one sentence (e.g. "Mommy water 줘") means the child is confused.',
+          fact: 'Code-switching is a normal, rule-governed strategy showing flexible use of two language systems (ASHA). Do not scold or correct harshly — simply reply naturally with a full Korean sentence.'
+        },
+        {
+          myth: 'Once a child starts answering in English, parents should switch to English to keep conversation flowing.',
+          fact: 'The moment parents switch to English, the heritage language quickly fades into passive listening only ("receptive bilingual"). Keep responding warmly in Korean and gently recast what they said in natural Korean.'
+        },
+        {
+          myth: 'Playing lots of Korean YouTube cartoons will keep the child speaking Korean.',
+          fact: 'Passive videos have minimal learning value under 18 months (video deficit) and rarely build active speaking later. Active Korean stays strong through live back-and-forth talk, picture books, and video calls with Korean-speaking relatives.'
+        }
+      ],
+      metrics: [
+        { label: 'Home strategy (mL@H)', value: 'Both parents 100% Korean → ~96–97% active minority language rate (De Houwer 2007)' },
+        { label: 'Minimum exposure floor', value: 'Aim for ≥25–30% of waking language input in Korean once school starts' },
+        { label: 'Vocabulary counting', value: 'Always combine Korean + English words (true delay affects BOTH languages)' },
+        { label: 'Biggest drop-off window', value: 'Ages 3–5 (first 1–2 years of preschool/kindergarten when English surges)' }
+      ],
+      sections: [
+        {
+          heading: 'Core rule: 100% Korean at home (mL@H)',
+          items: [
+            'Speak your strongest language: using the language where parents express nuance, humor, and emotion best builds deep thinking and literacy foundations that transfer directly to English later (ASHA).',
+            'Recast instead of policing: when your child says "I want apple," avoid nagging ("Speak Korean!"). Warmly reply in full Korean — "사과 먹고 싶구나. 빨간 사과 잘라줄게" — so Korean stays positive.',
+            'Stop worrying about English: once in US daycare/preschool/kindergarten (30+ hrs/wk with native peers), English rapidly becomes dominant. The real challenge is preserving Korean, not acquiring English.'
+          ]
+        },
+        {
+          heading: 'Age-by-age heritage language roadmap',
+          items: [
+            '0–2 years (foundation): read Korean board/picture books 10–15 min daily, sing Korean songs, and do live FaceTime calls with Korean-speaking grandparents (the one AAP-approved screen exception and a huge natural motivator).',
+            '3–5 years (preschool shift): expect English to spill into home talk. Stay warmly consistent in Korean, and pair Korean books, audiobooks, and Korean-speaking playdates so Korean feels fun and useful.',
+            '5–7+ years (literacy & depth): everyday household talk alone plateaus at toddler vocabulary. Introduce Hangul reading/storybooks, weekend Korean school, or 2–4 week immersive family visits in Korea.'
+          ]
+        },
+        {
+          heading: 'Navigating US pediatricians & schools',
+          items: [
+            'Well-child milestone checks (ASQ): count ALL words across both Korean and English when reporting vocabulary size.',
+            'If speech delay is suspected: a true delay shows up in BOTH languages. Request a bilingual/culturally responsive SLP evaluation, and reject outdated advice to "drop Korean at home" (explicitly against ASHA guidelines).'
+          ]
+        }
+      ],
+      preview: 'The biggest hurdle hits right after starting preschool or kindergarten (ages 3–5). Staying warm and 100% consistent in Korean through that 1–2 year English surge is what locks in lifelong active bilingualism.',
+      redFlags: [
+        'No babbling/pointing/gestures by 12m, very few combined Korean+English words by 18m, or no two-word phrases by 24m → not caused by bilingualism; seek pediatric & bilingual SLP evaluation.'
+      ]
     }
   ]
 });
