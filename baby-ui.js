@@ -1209,6 +1209,11 @@
         <button type="button" class="filter-pill ${tab === 'notes' ? 'active' : ''}" data-baby-tab="notes">
           ${escapeHtml(tr('babyTabNotes'))}${allNotes.length > 0 ? ` (${allNotes.length})` : ''}
         </button>
+        ${window.VaultUI ? `
+          <button type="button" class="filter-pill ${tab === 'vault' ? 'active' : ''}" data-baby-tab="vault">
+            ${escapeHtml(tr('babyTabVault'))}
+          </button>
+        ` : ''}
       </div>
 
       ${joyState.statusError ? `<div class="joy-error">${escapeHtml(joyState.statusError)}</div>` : ''}
@@ -1361,6 +1366,8 @@
       ` : ''}
 
       ${tab === 'pattern' ? renderPatternTabHtml(data) : ''}
+
+      ${tab === 'vault' && window.VaultUI ? window.VaultUI.renderHtml(data) : ''}
 
       ${tab === 'notes' ? `
         <!-- Quick Note Composer -->
@@ -1641,6 +1648,22 @@
       reanalyzeBtn.addEventListener('click', runTrackerAnalysis);
     }
 
+    // Vault tab events (only when unlocked & active)
+    if (joyState.unlocked && joyState.activeTab === 'vault' && window.VaultUI && joyState.data) {
+      window.VaultUI.bindEvents(container, {
+        data: joyState.data,
+        config: joyState.config,
+        persistData,
+        rerender: () => renderView(container),
+        openSettingsError(msg) {
+          joyState.showSettings = true;
+          joyState.statusError = msg;
+          renderView(container);
+        },
+        showToast: hooks.showToast
+      });
+    }
+
     // Unlocked controls
     const runBtn = container.querySelector('#joy-run-synthesis');
     if (runBtn) runBtn.addEventListener('click', runSynthesis);
@@ -1687,6 +1710,7 @@
         joyState.pdfAnalyzing = false;
         joyState.pdfError = '';
         joyState.activeTab = 'guide';
+        if (window.VaultUI && window.VaultUI.resetState) window.VaultUI.resetState();
         joyState.lockedMode = 'unlock';
         hooks.onStateChange();
         renderView(container);

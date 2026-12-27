@@ -80,6 +80,157 @@
     };
   }
 
+  function createEmptyVault() {
+    return {
+      updatedAt: '',
+      monthlyIncome: 0,
+      monthlyIncomeUpdatedAt: '',
+      budgets: {
+        groceries: 800,
+        dining: 500,
+        shopping: 400,
+        housing: 2500,
+        transport: 400,
+        childcare_edu: 500,
+        travel: 400,
+        health_ins: 300,
+        other: 300
+      },
+      budgetsUpdatedAt: '',
+      months: {}, // 'YYYY-MM': { month, income, categories: {...}, uploads: [...], updatedAt }
+      accounts: [], // { id, name, type, owner, balance, asOfDate, note, updatedAt }
+      deletedAccountIds: [],
+      homePlan: {
+        updatedAt: '',
+        shared: {
+          monthlySavings: 3000,
+          annualReturnPct: 5.0,
+          emergencyReserve: 30000,
+          closingCostPct: 3.0,
+          monthlyTaxInsHoa: 900
+        },
+        optionA: {
+          label: '옵션 A · 빠른 매수',
+          yearsFromNow: 1,
+          price: 650000,
+          downPct: 10,
+          ratePct: 6.5
+        },
+        optionB: {
+          label: '옵션 B · 여유 매수',
+          yearsFromNow: 3,
+          price: 800000,
+          downPct: 20,
+          ratePct: 6.0
+        },
+        analysis: null
+      },
+      notes: [], // { id, tag, text, createdAt, updatedAt }
+      deletedNoteIds: []
+    };
+  }
+
+  function mergeVault(localVault, remoteVault) {
+    if (!localVault && !remoteVault) return createEmptyVault();
+    const def = createEmptyVault();
+    const lv = localVault ? { ...def, ...localVault } : def;
+    const rv = remoteVault ? { ...def, ...remoteVault } : def;
+
+    const lIncTs = new Date(lv.monthlyIncomeUpdatedAt || 0).getTime();
+    const rIncTs = new Date(rv.monthlyIncomeUpdatedAt || 0).getTime();
+    const monthlyIncome = lIncTs >= rIncTs ? (lv.monthlyIncome || 0) : (rv.monthlyIncome || 0);
+    const monthlyIncomeUpdatedAt = lIncTs >= rIncTs ? lv.monthlyIncomeUpdatedAt : rv.monthlyIncomeUpdatedAt;
+
+    const lBudTs = new Date(lv.budgetsUpdatedAt || 0).getTime();
+    const rBudTs = new Date(rv.budgetsUpdatedAt || 0).getTime();
+    const budgets = lBudTs >= rBudTs ? { ...def.budgets, ...(lv.budgets || {}) } : { ...def.budgets, ...(rv.budgets || {}) };
+    const budgetsUpdatedAt = lBudTs >= rBudTs ? lv.budgetsUpdatedAt : rv.budgetsUpdatedAt;
+
+    // Merge months by YYYY-MM (prefer newer updatedAt)
+    const months = {};
+    const allMonthKeys = new Set([
+      ...Object.keys((rv.months && typeof rv.months === 'object') ? rv.months : {}),
+      ...Object.keys((lv.months && typeof lv.months === 'object') ? lv.months : {})
+    ]);
+    for (const mk of allMonthKeys) {
+      const lm = lv.months && lv.months[mk];
+      const rm = rv.months && rv.months[mk];
+      if (lm && !rm) months[mk] = lm;
+      else if (!lm && rm) months[mk] = rm;
+      else if (lm && rm) {
+        const lTs = new Date(lm.updatedAt || 0).getTime();
+        const rTs = new Date(rm.updatedAt || 0).getTime();
+        months[mk] = lTs >= rTs ? lm : rm;
+      }
+    }
+
+    // Merge accounts with tombstones
+    const delAcc = new Set([
+      ...(Array.isArray(lv.deletedAccountIds) ? lv.deletedAccountIds : []),
+      ...(Array.isArray(rv.deletedAccountIds) ? rv.deletedAccountIds : [])
+    ]);
+    const accMap = new Map();
+    for (const acc of [...(Array.isArray(rv.accounts) ? rv.accounts : []), ...(Array.isArray(lv.accounts) ? lv.accounts : [])]) {
+      if (!acc || !acc.id || delAcc.has(acc.id)) continue;
+      const prev = accMap.get(acc.id);
+      if (!prev || new Date(acc.updatedAt || 0).getTime() >= new Date(prev.updatedAt || 0).getTime()) {
+        accMap.set(acc.id, acc);
+      }
+    }
+    const accounts = Array.from(accMap.values());
+
+    // Merge homePlan
+    const lHp = lv.homePlan || def.homePlan;
+    const rHp = rv.homePlan || def.homePlan;
+    const lHpTs = new Date(lHp.updatedAt || 0).getTime();
+    const rHpTs = new Date(rHp.updatedAt || 0).getTime();
+    const hpBase = lHpTs >= rHpTs ? lHp : rHp;
+    const lAnTs = lHp.analysis ? new Date(lHp.analysis.generatedAt || 0).getTime() : 0;
+    const rAnTs = rHp.analysis ? new Date(rHp.analysis.generatedAt || 0).getTime() : 0;
+    const homeAnalysis = lAnTs >= rAnTs ? lHp.analysis : rHp.analysis;
+    const homePlan = {
+      updatedAt: hpBase.updatedAt || '',
+      shared: { ...def.homePlan.shared, ...(hpBase.shared || {}) },
+      optionA: { ...def.homePlan.optionA, ...(hpBase.optionA || {}) },
+      optionB: { ...def.homePlan.optionB, ...(hpBase.optionB || {}) },
+      analysis: homeAnalysis || null
+    };
+
+    // Merge vault notes with tombstones
+    const delNotes = new Set([
+      ...(Array.isArray(lv.deletedNoteIds) ? lv.deletedNoteIds : []),
+      ...(Array.isArray(rv.deletedNoteIds) ? rv.deletedNoteIds : [])
+    ]);
+    const vNoteMap = new Map();
+    for (const n of [...(Array.isArray(rv.notes) ? rv.notes : []), ...(Array.isArray(lv.notes) ? lv.notes : [])]) {
+      if (!n || !n.id || delNotes.has(n.id)) continue;
+      const prev = vNoteMap.get(n.id);
+      if (!prev || new Date(n.updatedAt || n.createdAt || 0).getTime() >= new Date(prev.updatedAt || prev.createdAt || 0).getTime()) {
+        vNoteMap.set(n.id, n);
+      }
+    }
+    const notes = Array.from(vNoteMap.values()).sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
+
+    const lTs = new Date(lv.updatedAt || 0).getTime();
+    const rTs = new Date(rv.updatedAt || 0).getTime();
+
+    return {
+      updatedAt: new Date(Math.max(lTs, rTs, 0) || Date.now()).toISOString(),
+      monthlyIncome,
+      monthlyIncomeUpdatedAt,
+      budgets,
+      budgetsUpdatedAt,
+      months,
+      accounts,
+      deletedAccountIds: Array.from(delAcc),
+      homePlan,
+      notes,
+      deletedNoteIds: Array.from(delNotes)
+    };
+  }
+
   function mergeTracker(localTracker, remoteTracker) {
     if (!localTracker && !remoteTracker) return createEmptyTracker();
     const lt = localTracker || createEmptyTracker();
@@ -150,7 +301,8 @@
       notes: [],
       deletedIds: [],
       synthesis: null,
-      tracker: createEmptyTracker()
+      tracker: createEmptyTracker(),
+      vault: createEmptyVault()
     };
   }
 
@@ -214,7 +366,8 @@
       notes: mergedNotes,
       deletedIds: Array.from(deletedSet),
       synthesis: latestSynthesis || null,
-      tracker: mergeTracker(localData.tracker, remoteData.tracker)
+      tracker: mergeTracker(localData.tracker, remoteData.tracker),
+      vault: mergeVault(localData.vault, remoteData.vault)
     };
   }
 
@@ -393,7 +546,9 @@
     saveLocalEncCache,
     createEmptyJoyData,
     createEmptyTracker,
+    createEmptyVault,
     mergeTracker,
+    mergeVault,
     mergeJoyData,
     fetchRemoteEncrypted,
     pushEncryptedToGithub,
