@@ -9,6 +9,7 @@
     uploading: false,
     uploadOwner: '본인', // '본인' | '배우자' | '공동'
     analyzingBudget: false,
+    autoBudgetRequested: false,
     askingBudget: false,
     qaDraft: '',
     qaHistory: [], // [{ q, a, at }]
@@ -116,6 +117,15 @@
     if (!months.includes(uiState.selectedMonth)) {
       uiState.selectedMonth = months[0];
     }
+    // If current default month has no spending yet, auto-pick the latest month that has spending
+    const hasSpend = (mk) => {
+      const cats = vault.months && vault.months[mk] && vault.months[mk].categories;
+      return cats && Object.values(cats).some((v) => Number(v) > 0);
+    };
+    if (!hasSpend(uiState.selectedMonth)) {
+      const latestWithSpend = months.find(hasSpend);
+      if (latestWithSpend) uiState.selectedMonth = latestWithSpend;
+    }
 
     const isAnnual = uiState.periodMode === 'annual';
     const selectedYear = uiState.selectedMonth.slice(0, 4);
@@ -178,7 +188,17 @@
       .filter((r) => r.actual > 0)
       .sort((a, b) => b.actual - a.actual);
 
-    if (activeRows.length === 0) return '';
+    if (activeRows.length === 0) {
+      return `
+        <div class="joy-card vault-chart-card">
+          <p class="joy-hint" style="margin:0">
+            ${isEn
+              ? 'No spending logged for this period yet. Upload a bank/card statement above (or click "Edit Spend") to see the spending share pie chart and Top 3 items.'
+              : '이 기간에 기록된 지출이 아직 없습니다. 위에서 카드·은행 명세서 PDF/CSV를 올리거나 "지출 직접 수정"으로 입력하면 비중 파이 차트와 Top 3 내역이 표시됩니다.'}
+          </p>
+        </div>
+      `;
+    }
 
     const r = 56;
     const cx = 76;
@@ -427,7 +447,7 @@
                       <span class="vault-dot" style="background:${r.cat.color || '#225446'};margin-right:6px"></span><strong>${escapeHtml(getCategoryLabel(r.cat, isEn))}</strong>
                     </td>
                     <td>${fmtUsd(r.target)}</td>
-                    <td>${fmtUsd(r.actual)}</td>
+                    <td>${fmtUsd(r.actual)}${r.actual > 0 ? ` <span class="joy-td-muted">(${r.sharePct}%)</span>` : ''}</td>
                     <td class="${r.isOver ? 'vault-over' : 'vault-ok'}">${r.diff >= 0 ? `+${fmtUsd(r.diff)}` : fmtUsd(r.diff)}</td>
                     <td>
                       <div class="vault-bar-track">
@@ -981,9 +1001,37 @@
     }
   }
 
+  async function runBudgetAnalysis(vault, config, persistData, rerender) {
+    if (uiState.analyzingBudget || !config || !config.apiKey) return;
+    uiState.analyzingBudget = true;
+    uiState.error = '';
+    rerender();
+    try {
+      const periodCtx = computeBudgetPeriodContext(vault);
+      const result = await window.VaultAI.analyzeBudget(vault, periodCtx, config);
+      vault.budgetAnalysis = result;
+      vault.updatedAt = new Date().toISOString();
+      uiState.analyzingBudget = false;
+      await persistData('지출 · 절세 코멘트를 업데이트했습니다');
+    } catch (err) {
+      uiState.analyzingBudget = false;
+      uiState.error = (err && err.message) || 'AI 코멘트 생성에 실패했습니다.';
+      rerender();
+    }
+  }
+
   function bindEvents(container, ctx) {
     const { data, config, persistData, rerender, openSettingsError, showToast } = ctx;
     const vault = ensureVault(data);
+
+    // Auto-generate budget AI commentary once if spending data exists and no analysis yet
+    if (uiState.subTab === 'budget' && !vault.budgetAnalysis && !uiState.autoBudgetRequested && !uiState.analyzingBudget && config.apiKey) {
+      const periodCtx = computeBudgetPeriodContext(vault);
+      if (periodCtx.totalActual > 0) {
+        uiState.autoBudgetRequested = true;
+        runBudgetAnalysis(vault, config, persistData, rerender);
+      }
+    }
 
     // Sub-tab switcher
     container.querySelectorAll('[data-vault-sub]').forEach((btn) => {
@@ -1027,6 +1075,9 @@
           uiState.lastUploadSummary = parsed.summary || '업로드 내용을 반영했습니다.';
           uiState.uploading = false;
           await persistData('명세서 내용을 반영했습니다');
+          if (parsed.hasSpending && config.apiKey) {
+            runBudgetAnalysis(vault, config, persistData, rerender);
+          }
         } catch (err) {
           uiState.uploading = false;
           uiState.error = (err && err.message) || '파일 분석에 실패했습니다.';
@@ -1052,21 +1103,7 @@
           openSettingsError('AI 코멘트를 받으려면 설정에서 AI API 키를 먼저 입력해 주세요.');
           return;
         }
-        uiState.analyzingBudget = true;
-        uiState.error = '';
-        rerender();
-        try {
-          const periodCtx = computeBudgetPeriodContext(vault);
-          const result = await window.VaultAI.analyzeBudget(vault, periodCtx, config);
-          vault.budgetAnalysis = result;
-          vault.updatedAt = new Date().toISOString();
-          uiState.analyzingBudget = false;
-          await persistData('지출 · 절세 코멘트를 업데이트했습니다');
-        } catch (err) {
-          uiState.analyzingBudget = false;
-          uiState.error = (err && err.message) || 'AI 코멘트 생성에 실패했습니다.';
-          rerender();
-        }
+        await runBudgetAnalysis(vault, config, persistData, rerender);
       });
     }
 
@@ -1393,6 +1430,7 @@
     uiState.selectedCategory = '';
     uiState.uploading = false;
     uiState.analyzingBudget = false;
+    uiState.autoBudgetRequested = false;
     uiState.askingBudget = false;
     uiState.qaDraft = '';
     uiState.qaHistory = [];
