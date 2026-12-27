@@ -6,6 +6,7 @@
     periodMode: 'monthly', // 'monthly' | 'annual'
     selectedMonth: new Date().toISOString().slice(0, 7),
     uploading: false,
+    uploadOwner: '본인', // '본인' | '배우자' | '공동'
     analyzingHome: false,
     error: '',
     lastUploadSummary: '',
@@ -80,6 +81,11 @@
             <p class="joy-hint" style="margin:0">${escapeHtml(modeHint)}</p>
           </div>
           <div class="joy-upload-actions">
+            <select id="vault-upload-owner" class="vault-select" aria-label="Owner">
+              <option value="본인" ${uiState.uploadOwner === '본인' ? 'selected' : ''}>${isEn ? 'Self' : '본인'}</option>
+              <option value="배우자" ${uiState.uploadOwner === '배우자' ? 'selected' : ''}>${isEn ? 'Spouse' : '배우자'}</option>
+              <option value="공동" ${uiState.uploadOwner === '공동' ? 'selected' : ''}>${isEn ? 'Joint' : '공동'}</option>
+            </select>
             <input type="file" id="vault-doc-input" accept=".pdf,.csv,.txt,application/pdf,text/csv" hidden />
             <button type="button" id="vault-doc-btn" class="joy-primary-btn" ${uiState.uploading ? 'disabled' : ''}>
               ${uiState.uploading ? (isEn ? 'Reading…' : '분석 중…') : (isEn ? 'Upload PDF / CSV' : 'PDF · CSV 업로드')}
@@ -620,7 +626,7 @@
     `;
   }
 
-  function applyParsedFinancial(vault, parsed) {
+  function applyParsedFinancial(vault, parsed, selectedOwner) {
     const now = new Date().toISOString();
     vault.updatedAt = now;
 
@@ -629,30 +635,42 @@
       vault.monthlyIncomeUpdatedAt = now;
     }
 
-    if (parsed.hasSpending || parsed.monthlyNetIncome > 0) {
-      const mKey = parsed.month;
+    const byMonth = parsed.spendingByMonth && Object.keys(parsed.spendingByMonth).length > 0
+      ? parsed.spendingByMonth
+      : (parsed.hasSpending ? { [parsed.month]: parsed.spending } : {});
+
+    const monthKeys = Object.keys(byMonth).sort();
+    for (const mKey of monthKeys) {
       const existing = (vault.months && vault.months[mKey]) || { month: mKey, income: 0, categories: {}, updatedAt: now };
-      const nextCats = { ...(existing.categories || {}) };
-      if (parsed.hasSpending) {
-        for (const [k, v] of Object.entries(parsed.spending)) {
-          if (v > 0) nextCats[k] = (Number(nextCats[k]) || 0) + v;
-        }
-      }
+      const incomingCats = byMonth[mKey] || {};
+      // Update present categories without double-counting on re-upload, preserving other categories (e.g. rent from checking)
+      const nextCats = { ...(existing.categories || {}), ...incomingCats };
       vault.months[mKey] = {
         ...existing,
         month: mKey,
-        income: parsed.monthlyNetIncome > 0 ? parsed.monthlyNetIncome : (existing.income || 0),
+        income: mKey === parsed.month && parsed.monthlyNetIncome > 0 ? parsed.monthlyNetIncome : (existing.income || 0),
         categories: nextCats,
         updatedAt: now
       };
+    }
+    if (monthKeys.length > 0) {
+      uiState.selectedMonth = monthKeys[monthKeys.length - 1];
+    } else if (parsed.monthlyNetIncome > 0) {
+      const mKey = parsed.month;
+      const existing = (vault.months && vault.months[mKey]) || { month: mKey, income: 0, categories: {}, updatedAt: now };
+      vault.months[mKey] = { ...existing, month: mKey, income: parsed.monthlyNetIncome, updatedAt: now };
       uiState.selectedMonth = mKey;
     }
 
     if (Array.isArray(parsed.accounts) && parsed.accounts.length > 0) {
       for (const inc of parsed.accounts) {
+        const owner = selectedOwner || inc.owner || '공동';
         const normName = inc.name.toLowerCase().replace(/\s+/g, '');
         const matchIdx = vault.accounts.findIndex(
-          (a) => a.type === inc.type && a.name.toLowerCase().replace(/\s+/g, '') === normName
+          (a) =>
+            a.type === inc.type &&
+            (a.owner || '공동') === owner &&
+            a.name.toLowerCase().replace(/\s+/g, '') === normName
         );
         if (matchIdx >= 0) {
           vault.accounts[matchIdx] = {
@@ -667,7 +685,7 @@
             id: `acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             name: inc.name,
             type: inc.type,
-            owner: inc.owner || '공동',
+            owner,
             balance: inc.balance,
             asOfDate: inc.asOfDate,
             note: inc.note || '',
@@ -692,6 +710,13 @@
     });
 
     // Document upload (PDF or CSV)
+    const uploadOwnerSel = container.querySelector('#vault-upload-owner');
+    if (uploadOwnerSel) {
+      uploadOwnerSel.addEventListener('change', (e) => {
+        uiState.uploadOwner = e.target.value;
+      });
+    }
+
     const docBtn = container.querySelector('#vault-doc-btn');
     const docInput = container.querySelector('#vault-doc-input');
     if (docBtn && docInput) {
@@ -713,7 +738,7 @@
         rerender();
         try {
           const { parsed } = await window.VaultAI.parseFinancialDocument(file, config);
-          applyParsedFinancial(vault, parsed);
+          applyParsedFinancial(vault, parsed, uiState.uploadOwner);
           uiState.lastUploadSummary = parsed.summary || '업로드 내용을 반영했습니다.';
           uiState.uploading = false;
           await persistData('명세서 내용을 반영했습니다');

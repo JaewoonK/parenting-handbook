@@ -26,6 +26,7 @@
     { id: '401k', ko: '401(k)', en: '401(k)', liquid: false },
     { id: 'roth_ira', ko: 'Roth IRA', en: 'Roth IRA', liquid: false },
     { id: 'hsa', ko: 'HSA', en: 'HSA', liquid: false },
+    { id: '529', ko: '529 교육계좌', en: '529 Plan', liquid: false },
     { id: 'other', ko: '기타 자산', en: 'Other', liquid: false }
   ];
 
@@ -211,15 +212,31 @@
     const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : new Date().toISOString().slice(0, 7);
 
     const catIds = BUDGET_CATEGORIES.map((c) => c.id);
-    const spending = {};
-    let hasSpending = false;
-    const rawSpend = (parsed && parsed.spending && typeof parsed.spending === 'object') ? parsed.spending : {};
-    for (const id of catIds) {
-      const val = num(rawSpend[id]);
-      if (val > 0) {
-        spending[id] = val;
-        hasSpending = true;
+    const parseCatMap = (obj) => {
+      const out = {};
+      let any = false;
+      if (!obj || typeof obj !== 'object') return { map: out, any };
+      for (const id of catIds) {
+        const val = num(obj[id]);
+        if (val > 0) {
+          out[id] = val;
+          any = true;
+        }
       }
+      return { map: out, any };
+    };
+
+    const singleSpend = parseCatMap(parsed && parsed.spending);
+    const spendingByMonth = {};
+    if (parsed && parsed.spendingByMonth && typeof parsed.spendingByMonth === 'object') {
+      for (const [mk, catsObj] of Object.entries(parsed.spendingByMonth)) {
+        if (!/^\d{4}-\d{2}$/.test(mk)) continue;
+        const parsedCats = parseCatMap(catsObj);
+        if (parsedCats.any) spendingByMonth[mk] = parsedCats.map;
+      }
+    }
+    if (Object.keys(spendingByMonth).length === 0 && singleSpend.any) {
+      spendingByMonth[month] = singleSpend.map;
     }
 
     const validTypes = new Set(ACCOUNT_TYPES.map((t) => t.id));
@@ -248,8 +265,9 @@
       docType: cleanStr(parsed && parsed.docType) || 'mixed',
       summary: cleanStr(parsed && parsed.summary),
       month,
-      hasSpending,
-      spending,
+      hasSpending: Object.keys(spendingByMonth).length > 0,
+      spending: singleSpend.map,
+      spendingByMonth,
       monthlyNetIncome,
       periodNetIncome,
       accounts
@@ -291,15 +309,15 @@ Rules:
    - "travel": flights, hotels, vacation, entertainment
    - "health_ins": medical bills, pharmacy, dental, health/life insurance
    - "other": uncategorized real spending
-4. For \`month\`: use the primary statement month "YYYY-MM".
+4. For \`month\`: use the latest statement month "YYYY-MM". If the file is a multi-month or full-year spending report/CSV, populate \`spendingByMonth\` keyed by each "YYYY-MM" present (with each month's 9 category totals); if it only covers a single month, put that month in \`spendingByMonth\`.
 5. If it is a paystub/payroll: set \`periodNetIncome\` to take-home pay for that pay period AND estimate \`monthlyNetIncome\` (e.g. biweekly × 2.167, semimonthly × 2, monthly × 1). Also if it is a bank statement with payroll direct deposits, sum the month's net payroll deposits into \`monthlyNetIncome\`. Otherwise 0.
-6. If the document shows account balances (checking/savings ending balance, or brokerage/retirement CSV/PDF with multiple accounts like 401k, Roth IRA, Individual Taxable, HSA): list each distinct account in \`accounts\` with:
-   - \`name\`: concise account label (e.g. "Checking", "401k", "Roth IRA", "Individual Brokerage") — DO NOT include account numbers!
-   - \`type\`: one of "checking_savings", "brokerage", "401k", "roth_ira", "hsa", "other"
+6. If the document shows account balances (checking/savings ending balance, or brokerage/retirement CSV/PDF with multiple accounts like 401k, Roth IRA, Individual Taxable, HSA, 529): list each distinct account in \`accounts\` with:
+   - \`name\`: concise account label (e.g. "Checking", "401k", "Roth IRA", "Individual Brokerage", "529") — DO NOT include account numbers!
+   - \`type\`: one of "checking_savings", "brokerage", "401k", "roth_ira", "hsa", "529", "other"
    - \`owner\`: "본인", "배우자", or "공동" (if unclear, "공동")
-   - \`balance\`: integer USD balance
+   - \`balance\`: integer USD balance (sum all positions + money market cash + pending activity within that same account!)
    - \`asOfDate\`: "YYYY-MM-DD"
-   - \`note\`: very brief note (e.g. top 2 holdings/ETFs if brokerage, else "")
+   - \`note\`: very brief note (e.g. top holdings & % cash if brokerage, else "")
 7. \`summary\`: 1 concise Korean sentence describing what was extracted (no account numbers or sensitive IDs).
 8. Return strictly valid JSON only.
 
@@ -310,19 +328,21 @@ JSON schema:
   "month": "YYYY-MM",
   "monthlyNetIncome": 0,
   "periodNetIncome": 0,
-  "spending": {
-    "groceries": 0,
-    "dining": 0,
-    "shopping": 0,
-    "housing": 0,
-    "transport": 0,
-    "childcare_edu": 0,
-    "travel": 0,
-    "health_ins": 0,
-    "other": 0
+  "spendingByMonth": {
+    "YYYY-MM": {
+      "groceries": 0,
+      "dining": 0,
+      "shopping": 0,
+      "housing": 0,
+      "transport": 0,
+      "childcare_edu": 0,
+      "travel": 0,
+      "health_ins": 0,
+      "other": 0
+    }
   },
   "accounts": [
-    { "name": "Individual Brokerage", "type": "brokerage", "owner": "공동", "balance": 50000, "asOfDate": "2026-12-01", "note": "VOO, QQQ" }
+    { "name": "Individual Brokerage", "type": "brokerage", "owner": "공동", "balance": 50000, "asOfDate": "2026-12-01", "note": "Index ETFs + MMF" }
   ]
 }`;
 
