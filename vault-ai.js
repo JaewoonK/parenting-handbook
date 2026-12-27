@@ -201,6 +201,137 @@
     };
   }
 
+  function calc10YearProjection(hp, totals) {
+    const shared = (hp && hp.shared) || {};
+    const startLiquid = (totals && totals.liquidTotal) || 0;
+    const monthlyRent0 = Math.max(0, Number(shared.monthlyRent) || 4000);
+    const baseMonthlySavings = Math.max(0, Number(shared.monthlySavings) || 3000);
+    const stockR = (Number(shared.annualReturnPct) || 7.5) / 100;
+    const inflR = (Number(shared.inflationPct) || 3.5) / 100;
+    const homeG = (Number(shared.homeAppreciationPct) || 2.5) / 100;
+    const closePct = Math.max(0, Number(shared.closingCostPct) || 3.0) / 100;
+    const sellPct = Math.max(0, Number(shared.sellingCostPct) || 5.0) / 100;
+    const taxInsHoa0 = Math.max(0, Number(shared.monthlyTaxInsHoa) || 1100);
+    const maintPct = 0.005; // 0.5%/yr condo/home maintenance
+    const wageG = 0.03; // conservative 3%/yr income growth
+
+    function simulateScenario(label, opt) {
+      const isRentOnly = !opt;
+      const buyMonth = isRentOnly ? -1 : Math.max(1, Math.round((Number(opt.yearsFromNow) || 0) * 12));
+      const price = isRentOnly ? 0 : Math.max(0, Number(opt.price) || 0);
+      const downPct = isRentOnly ? 0 : Math.min(100, Math.max(0, Number(opt.downPct) || 20));
+      const rateR = isRentOnly ? 0 : Math.max(0, Number(opt.ratePct) || 6.0) / 100;
+
+      let liquid = startLiquid;
+      let homeVal = 0;
+      let loan = 0;
+      let bought = false;
+      let pi = 0;
+      let rent = monthlyRent0;
+      let taxHoa = taxInsHoa0;
+      let preHousingSurplus = baseMonthlySavings + monthlyRent0;
+
+      const mStock = stockR / 12;
+      const mHome = homeG / 12;
+      const mInfl = inflR / 12;
+      const mWage = wageG / 12;
+      const mRate = rateR / 12;
+
+      const points = [{ year: 0, liquid: Math.round(liquid), homeEquity: 0, netWorth: Math.round(liquid) }];
+
+      for (let m = 1; m <= 120; m++) {
+        if (m > 1) {
+          rent *= 1 + mInfl;
+          taxHoa *= 1 + mInfl;
+          preHousingSurplus *= 1 + mWage;
+        }
+        liquid *= 1 + mStock;
+        if (bought) homeVal *= 1 + mHome;
+
+        if (!isRentOnly && !bought && m === buyMonth) {
+          const down = price * (downPct / 100);
+          const close = price * closePct;
+          liquid -= down + close;
+          homeVal = price;
+          loan = Math.max(0, price - down);
+          if (loan > 0) {
+            if (mRate <= 0) {
+              pi = loan / 360;
+            } else {
+              const f = Math.pow(1 + mRate, 360);
+              pi = (loan * (mRate * f)) / (f - 1);
+            }
+          }
+          bought = true;
+        }
+
+        let housingOut = rent;
+        if (bought) {
+          const interest = loan * mRate;
+          const principal = Math.min(loan, Math.max(0, pi - interest));
+          loan = Math.max(0, loan - principal);
+          const pmi = downPct < 20 && homeVal > 0 && loan / homeVal > 0.8 ? (loan * 0.006) / 12 : 0;
+          const maint = (homeVal * maintPct) / 12;
+          housingOut = pi + pmi + taxHoa + maint;
+        }
+
+        liquid += preHousingSurplus - housingOut;
+
+        if (m % 12 === 0) {
+          const yr = m / 12;
+          const netEq = bought ? Math.max(0, homeVal * (1 - sellPct) - loan) : 0;
+          points.push({
+            year: yr,
+            liquid: Math.round(liquid),
+            homeEquity: Math.round(netEq),
+            netWorth: Math.round(liquid + netEq)
+          });
+        }
+      }
+
+      // Summary direct monthly unrecoverable & opportunity cost at purchase (or yr 1 for rent)
+      let directMonthlyUnrec = Math.round(monthlyRent0);
+      let monthlyOppCost = 0;
+      if (!isRentOnly && price > 0) {
+        const down = price * (downPct / 100);
+        const close = price * closePct;
+        const initLoan = Math.max(0, price - down);
+        const initInt = (initLoan * rateR) / 12;
+        const initPmi = downPct < 20 ? (initLoan * 0.006) / 12 : 0;
+        const initMaint = (price * maintPct) / 12;
+        directMonthlyUnrec = Math.round(initInt + initPmi + taxInsHoa0 + initMaint);
+        const spread = Math.max(0, stockR - homeG);
+        monthlyOppCost = Math.round(((down + close) * spread) / 12);
+      }
+
+      return {
+        label,
+        isRentOnly,
+        directMonthlyUnrec,
+        monthlyOppCost,
+        totalEconomicMonthly: directMonthlyUnrec + monthlyOppCost,
+        yr5: points[5],
+        yr10: points[10],
+        points
+      };
+    }
+
+    const optA = (hp && hp.optionA) || {};
+    const optB = (hp && hp.optionB) || {};
+    return {
+      assumptions: {
+        monthlyRent0,
+        stockReturnPct: Number(shared.annualReturnPct) || 7.5,
+        inflationPct: Number(shared.inflationPct) || 3.5,
+        homeAppreciationPct: Number(shared.homeAppreciationPct) || 2.5,
+        sellingCostPct: Number(shared.sellingCostPct) || 5.0
+      },
+      A: simulateScenario(optA.label || '옵션 A', optA),
+      B: simulateScenario(optB.label || '옵션 B', optB),
+      C: simulateScenario('옵션 C · 계속 렌트 + 주식', null)
+    };
+  }
+
   function normalizeParsedFinancial(parsed) {
     const cleanStr = (v) => (typeof v === 'string' ? v.trim() : '');
     const num = (v) => {
@@ -729,6 +860,7 @@ ${q}`;
     ACCOUNT_TYPES,
     computeAccountTotals,
     calcHomeOption,
+    calc10YearProjection,
     parseFinancialDocument,
     analyzeHomeAndBudget,
     analyzeBudget,

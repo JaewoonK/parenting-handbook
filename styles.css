@@ -1881,6 +1881,26 @@ input {
   color: var(--ink-secondary);
 }
 
+.vault-guide-box {
+  background: var(--accent-bg);
+  border: 1px solid rgba(34, 84, 70, 0.2);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+
+.vault-proj-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.vault-proj-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 6px;
+}
+
 .joy-model-chips {
   display: flex;
   flex-wrap: wrap;

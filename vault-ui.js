@@ -20,6 +20,7 @@
     editingBudgets: false,
     editingActuals: false,
     editingHome: false,
+    showHomeGuide: false,
     noteTag: '생각·목표',
     noteDraft: '',
     noteQuery: ''
@@ -555,11 +556,128 @@
     `;
   }
 
+  function render10YearProjectionCard(proj, isEn) {
+    const series = [
+      { key: 'A', data: proj.A, color: '#c27d38', short: 'A' },
+      { key: 'B', data: proj.B, color: '#225446', short: 'B' },
+      { key: 'C', data: proj.C, color: '#5c6f91', short: 'C' }
+    ];
+
+    const allVals = series.flatMap((s) => s.data.points.map((p) => p.netWorth));
+    const maxVal = Math.max(100000, ...allVals);
+    const minVal = Math.min(0, ...allVals);
+    const span = Math.max(1, maxVal - minVal);
+
+    const W = 520;
+    const H = 190;
+    const padL = 52;
+    const padR = 16;
+    const padT = 14;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const xOf = (yr) => padL + (yr / 10) * plotW;
+    const yOf = (val) => padT + plotH - ((val - minVal) / span) * plotH;
+
+    const fmtK = (v) => {
+      if (Math.abs(v) >= 1000000) return `$${(v / 1000000).toFixed(2)}M`;
+      return `$${Math.round(v / 1000)}k`;
+    };
+
+    const yTicks = [0, 0.5, 1].map((f) => {
+      const v = minVal + span * f;
+      const y = yOf(v);
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3" />
+        <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="var(--ink-muted)">${fmtK(v)}</text>
+      `;
+    }).join('');
+
+    const xTicks = [0, 2, 5, 8, 10].map((yr) => `
+      <text x="${xOf(yr).toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="10.5" fill="var(--ink-muted)">${yr === 0 ? (isEn ? 'Now' : '현재') : `${yr}${isEn ? 'y' : '년'}`}</text>
+    `).join('');
+
+    const linesSvg = series.map((s) => {
+      const d = s.data.points
+        .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${xOf(p.year).toFixed(1)},${yOf(p.netWorth).toFixed(1)}`)
+        .join(' ');
+      const last = s.data.points[s.data.points.length - 1];
+      return `
+        <path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+        <circle cx="${xOf(last.year).toFixed(1)}" cy="${yOf(last.netWorth).toFixed(1)}" r="3.5" fill="${s.color}" />
+      `;
+    }).join('');
+
+    const a = proj.assumptions;
+    return `
+      <div class="joy-card" style="margin-top:12px">
+        <div class="joy-pattern-head" style="margin-bottom:6px">
+          <div class="joy-focus-title" style="margin:0">${isEn ? '10-Year Net Worth Projection (A · B · C Rent)' : '10년 순자산 프로젝션 (A · B · C 계속 렌트)'}</div>
+          <span class="joy-meta-foot" style="margin:0">
+            ${isEn
+              ? `Stocks ${a.stockReturnPct}% · Home ${a.homeAppreciationPct}% · Infl ${a.inflationPct}%`
+              : `주식 연 ${a.stockReturnPct}% · 집값 연 ${a.homeAppreciationPct}% · 인플레 연 ${a.inflationPct}%`}
+          </span>
+        </div>
+
+        <svg viewBox="0 0 ${W} ${H}" class="vault-proj-svg" role="img" aria-label="10-year net worth chart">
+          ${yTicks}
+          ${xTicks}
+          ${linesSvg}
+        </svg>
+
+        <div class="vault-proj-legend">
+          ${series.map((s) => `
+            <span class="vault-legend-left">
+              <span class="vault-dot" style="background:${s.color}"></span>
+              <span style="font-size:12px;color:var(--ink-secondary)">${escapeHtml(s.data.label)} (<strong>${fmtK(s.data.yr10.netWorth)}</strong>)</span>
+            </span>
+          `).join('')}
+        </div>
+
+        <div class="joy-table-wrap" style="margin-top:10px">
+          <table class="joy-table">
+            <thead>
+              <tr>
+                <th>${isEn ? 'Scenario' : '시나리오'}</th>
+                <th>${isEn ? 'Direct Cost/mo' : '직접 회수불가/월'}</th>
+                <th>${isEn ? 'Opp. Cost/mo' : '기회비용/월'}</th>
+                <th>${isEn ? 'Yr 5 Net Worth' : '5년 뒤 순자산'}</th>
+                <th>${isEn ? 'Yr 10 Net Worth (Liquid + Home)' : '10년 뒤 순자산 (주식 + 집)'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${series.map((s) => `
+                <tr>
+                  <td><span class="vault-dot" style="background:${s.color};margin-right:6px"></span><strong>${escapeHtml(s.data.label)}</strong></td>
+                  <td>${fmtUsd(s.data.directMonthlyUnrec)}</td>
+                  <td>${s.data.monthlyOppCost > 0 ? `+${fmtUsd(s.data.monthlyOppCost)}` : '$0'}</td>
+                  <td>${fmtUsd(s.data.yr5.netWorth)}</td>
+                  <td>
+                    <strong>${fmtUsd(s.data.yr10.netWorth)}</strong>
+                    <span class="joy-td-muted">(${fmtK(s.data.yr10.liquid)} + ${fmtK(s.data.yr10.homeEquity)})</span>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="joy-meta-foot" style="margin-top:6px">
+          ${isEn
+            ? `Home equity deducts ${a.sellingCostPct}% selling costs; Rent starts at ${fmtUsd(a.monthlyRent0)}/mo (+${a.inflationPct}%/yr).`
+            : `집 순자산은 매도 비용 ${a.sellingCostPct}% 차감 기준 · 렌트는 월 ${fmtUsd(a.monthlyRent0)} 시작(연 ${a.inflationPct}% 상승) · 은퇴계좌 별도.`}
+        </div>
+      </div>
+    `;
+  }
+
   function renderAssetsAndHomeSubTab(vault, isEn) {
     const totals = window.VaultAI.computeAccountTotals(vault.accounts);
     const hp = vault.homePlan;
     const optA = window.VaultAI.calcHomeOption(hp.optionA, hp.shared, totals, vault.monthlyIncome || 0);
     const optB = window.VaultAI.calcHomeOption(hp.optionB, hp.shared, totals, vault.monthlyIncome || 0);
+    const proj = window.VaultAI.calc10YearProjection(hp, totals);
     const analysis = hp.analysis;
 
     const renderOptionCard = (key, rawOpt, calc) => {
@@ -729,11 +847,14 @@
         `}
       </section>
 
-      <!-- Home Purchase 2-Option Comparison -->
+      <!-- Home Purchase 3-Scenario Comparison -->
       <section class="block">
         <div class="vault-toolbar">
-          <h2 class="block-heading" style="margin:0;border:none;padding:0">${isEn ? 'Home Purchase · 2-Option Tracker' : '내 집 마련 · 2가지 옵션 비교'}</h2>
+          <h2 class="block-heading" style="margin:0;border:none;padding:0">${isEn ? 'Home vs Rent · 10-Yr Comparison' : '내 집 마련 · 3가지 시나리오 비교'}</h2>
           <div class="vault-toolbar-right">
+            <button type="button" id="vault-toggle-home-guide" class="action-btn ${uiState.showHomeGuide ? 'is-active' : ''}">
+              ${uiState.showHomeGuide ? (isEn ? 'Hide Guide' : '개념 닫기') : (isEn ? 'Concepts (Cost vs Opp. Cost)' : '개념 보기 (비용·기회비용)')}
+            </button>
             <button type="button" id="vault-toggle-home-edit" class="action-btn ${uiState.editingHome ? 'is-active' : ''}">
               ${uiState.editingHome ? (isEn ? 'Close' : '닫기') : (isEn ? 'Edit Assumptions' : '조건 수정')}
             </button>
@@ -743,24 +864,47 @@
           </div>
         </div>
 
+        ${uiState.showHomeGuide ? `
+          <div class="vault-guide-box" style="margin-top:10px">
+            <div class="joy-focus-title" style="margin-bottom:6px">${isEn ? 'Core Rule: Compare True Economic Cost, Not Monthly Payment' : '핵심 결론: 표면 월세 vs 모기지가 아니라, "회수불가비용 + 기회비용"으로 비교'}</div>
+            <ul class="guide-list" style="margin:0">
+              <li><strong>${isEn ? 'Direct Unrecoverable Cost' : '직접 회수불가비용 (쓰면 사라지는 돈)'}</strong>: ${isEn ? 'Rent = monthly rent (0% equity, $0 transaction cost). Buying = mortgage interest + property tax + insurance/HOA + ~0.5% maintenance + ~8% round-trip closing/selling friction. (Principal repayment is forced saving, NOT a cost.)' : '렌트는 월세 전액(대신 거래·수리비 $0). 매수는 모기지 이자 + 재산세 + 보험·HOA + 유지비(연 ~0.5%) + 매매 거래비용(왕복 ~8%). 원금 상환분은 내 자산이 되므로 비용이 아닙니다.'}</li>
+              <li><strong>${isEn ? 'Opportunity Cost' : '기회비용 (보이지 않는 비용)'}</strong>: ${isEn ? 'Cash locked in down payment + closing could compound in stocks instead. Cost ≈ Locked Cash × (Stock Return − Home Appreciation). E.g. $190k × (8% − 2.5%) ≈ $870/mo.' : '다운페이+클로징으로 묶인 현금이 주식에 있었을 때와 집값 상승률의 차이. 예: $190k × (주식 8% − 집값 2.5%) ≈ 매달 $870.'}</li>
+              <li><strong>${isEn ? 'Why 10-Yr Net Worth Tells the Truth' : '10년 순자산 프로젝션이 답인 이유'}</strong>: ${isEn ? 'Fixed mortgage hedges 3–4% inflation while rent rises every year. The 10-yr chart combines cash flow, compounding, and inflation automatically.' : '인플레가 3–4%로 높으면 렌트는 매년 오르지만 고정 모기지는 그대로입니다. 아래 10년 차트가 매달 현금흐름·복리·인플레 헤지를 한 번에 합산해 보여줍니다.'}</li>
+            </ul>
+          </div>
+        ` : ''}
+
         ${uiState.editingHome ? `
           <form id="vault-home-form" class="joy-card" style="margin-top:10px">
-            <div class="joy-focus-title" style="margin-bottom:8px">${isEn ? 'Shared Assumptions' : '공통 가정'}</div>
+            <div class="joy-focus-title" style="margin-bottom:8px">${isEn ? 'Shared Macro Assumptions' : '공통 거시 가정'}</div>
             <div class="vault-edit-grid">
               <div class="joy-field" style="margin-bottom:0">
                 <label for="vh-save">${isEn ? 'Monthly Savings ($)' : '월 순저축액 ($)'}</label>
                 <input id="vh-save" type="number" min="0" step="100" value="${hp.shared.monthlySavings}" />
               </div>
               <div class="joy-field" style="margin-bottom:0">
-                <label for="vh-ret">${isEn ? 'Est. Annual Return (%)' : '연 기대수익률 (%)'}</label>
+                <label for="vh-rent">${isEn ? 'Current 2-Bed Rent ($/mo)' : '비교 기준 2베드 렌트 ($/월)'}</label>
+                <input id="vh-rent" type="number" min="0" step="100" value="${hp.shared.monthlyRent || 4000}" />
+              </div>
+              <div class="joy-field" style="margin-bottom:0">
+                <label for="vh-ret">${isEn ? 'Stock Return (%/yr)' : '주식 연수익률 (%)'}</label>
                 <input id="vh-ret" type="number" step="0.5" value="${hp.shared.annualReturnPct}" />
+              </div>
+              <div class="joy-field" style="margin-bottom:0">
+                <label for="vh-infl">${isEn ? 'Inflation / Rent Growth (%)' : '인플레 · 렌트 상승률 (%)'}</label>
+                <input id="vh-infl" type="number" step="0.5" value="${hp.shared.inflationPct ?? 3.5}" />
+              </div>
+              <div class="joy-field" style="margin-bottom:0">
+                <label for="vh-homeg">${isEn ? 'Home Appreciation (%/yr)' : '집값 연상승률 (%)'}</label>
+                <input id="vh-homeg" type="number" step="0.5" value="${hp.shared.homeAppreciationPct ?? 2.5}" />
               </div>
               <div class="joy-field" style="margin-bottom:0">
                 <label for="vh-resv">${isEn ? 'Emergency Reserve ($)' : '매수 후 비상금 ($)'}</label>
                 <input id="vh-resv" type="number" min="0" step="1000" value="${hp.shared.emergencyReserve}" />
               </div>
               <div class="joy-field" style="margin-bottom:0">
-                <label for="vh-close">${isEn ? 'Closing Costs (%)' : '클로징 비용 (%)'}</label>
+                <label for="vh-close">${isEn ? 'Closing Costs (%)' : '매수 클로징 비용 (%)'}</label>
                 <input id="vh-close" type="number" min="0" step="0.5" value="${hp.shared.closingCostPct}" />
               </div>
               <div class="joy-field" style="margin-bottom:0">
@@ -798,6 +942,8 @@
           ${renderOptionCard('A', hp.optionA, optA)}
           ${renderOptionCard('B', hp.optionB, optB)}
         </div>
+
+        ${render10YearProjectionCard(proj, isEn)}
         <div class="joy-meta-foot" style="margin-top:8px">
           ${isEn
             ? `Assumes ${fmtUsd(hp.shared.monthlySavings)}/mo savings, ${hp.shared.annualReturnPct}% return, ${hp.shared.closingCostPct}% closing, ${fmtUsd(hp.shared.emergencyReserve)} reserve, 30-yr fixed.`
@@ -1418,7 +1564,15 @@
       });
     });
 
-    // Home plan editor & AI analysis
+    // Home plan guide, editor & AI analysis
+    const togHomeGuide = container.querySelector('#vault-toggle-home-guide');
+    if (togHomeGuide) {
+      togHomeGuide.addEventListener('click', () => {
+        uiState.showHomeGuide = !uiState.showHomeGuide;
+        rerender();
+      });
+    }
+
     const togHome = container.querySelector('#vault-toggle-home-edit');
     if (togHome) {
       togHome.addEventListener('click', () => {
@@ -1443,10 +1597,14 @@
         const now = new Date().toISOString();
         vault.homePlan.shared = {
           monthlySavings: Math.max(0, Math.round(num('#vh-save', 3000))),
-          annualReturnPct: num('#vh-ret', 5.0),
+          monthlyRent: Math.max(0, Math.round(num('#vh-rent', 4000))),
+          annualReturnPct: num('#vh-ret', 7.5),
+          inflationPct: num('#vh-infl', 3.5),
+          homeAppreciationPct: num('#vh-homeg', 2.5),
           emergencyReserve: Math.max(0, Math.round(num('#vh-resv', 30000))),
           closingCostPct: Math.max(0, num('#vh-close', 3.0)),
-          monthlyTaxInsHoa: Math.max(0, Math.round(num('#vh-tax', 900)))
+          sellingCostPct: vault.homePlan.shared.sellingCostPct ?? 5.0,
+          monthlyTaxInsHoa: Math.max(0, Math.round(num('#vh-tax', 1100)))
         };
         vault.homePlan.optionA = {
           label: str('#vha-label', '옵션 A · 빠른 매수'),

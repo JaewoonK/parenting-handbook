@@ -106,10 +106,14 @@
         updatedAt: '',
         shared: {
           monthlySavings: 3000,
-          annualReturnPct: 5.0,
+          monthlyRent: 4000,
+          annualReturnPct: 7.5,
+          inflationPct: 3.5,
+          homeAppreciationPct: 2.5,
           emergencyReserve: 30000,
           closingCostPct: 3.0,
-          monthlyTaxInsHoa: 900
+          sellingCostPct: 5.0,
+          monthlyTaxInsHoa: 1100
         },
         optionA: {
           label: '옵션 A · 빠른 매수',
