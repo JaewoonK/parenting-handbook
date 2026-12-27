@@ -324,9 +324,9 @@
               <option value="배우자" ${uiState.uploadOwner === '배우자' ? 'selected' : ''}>${isEn ? 'Spouse' : '배우자'}</option>
               <option value="공동" ${uiState.uploadOwner === '공동' ? 'selected' : ''}>${isEn ? 'Joint' : '공동'}</option>
             </select>
-            <input type="file" id="vault-doc-input" accept=".pdf,.csv,.txt,application/pdf,text/csv" hidden />
+            <input type="file" id="vault-doc-input" accept=".pdf,.csv,.txt,.json,application/pdf,text/csv,application/json" hidden />
             <button type="button" id="vault-doc-btn" class="joy-primary-btn" ${uiState.uploading ? 'disabled' : ''}>
-              ${uiState.uploading ? (isEn ? 'Reading…' : '분석 중…') : (isEn ? 'Upload PDF / CSV' : 'PDF · CSV 업로드')}
+              ${uiState.uploading ? (isEn ? 'Reading…' : '분석 중…') : (isEn ? 'Upload PDF / CSV / JSON' : 'PDF · CSV · JSON 업로드')}
             </button>
           </div>
         </div>
@@ -916,6 +916,112 @@
     `;
   }
 
+  function applyVaultSnapshot(vault, snap) {
+    if (!snap || typeof snap !== 'object') {
+      throw new Error('올바른 JSON 스냅샷 형식이 아닙니다.');
+    }
+    const now = new Date().toISOString();
+    vault.updatedAt = now;
+
+    if (Number(snap.monthlyIncome) > 0) {
+      vault.monthlyIncome = Math.round(Number(snap.monthlyIncome));
+      vault.monthlyIncomeUpdatedAt = now;
+    }
+
+    if (snap.budgets && typeof snap.budgets === 'object') {
+      const nextBud = { ...vault.budgets };
+      for (const c of window.VaultAI.BUDGET_CATEGORIES) {
+        if (snap.budgets[c.id] !== undefined) {
+          nextBud[c.id] = Math.max(0, Math.round(Number(snap.budgets[c.id]) || 0));
+        }
+      }
+      vault.budgets = nextBud;
+      vault.budgetsUpdatedAt = now;
+    }
+
+    if (snap.months && typeof snap.months === 'object') {
+      const mKeys = Object.keys(snap.months).filter((k) => /^\d{4}-\d{2}$/.test(k)).sort();
+      for (const mk of mKeys) {
+        const inc = snap.months[mk];
+        if (!inc || typeof inc !== 'object') continue;
+        const prev = vault.months[mk] || { month: mk, income: 0, categories: {}, topItems: {}, updatedAt: now };
+        vault.months[mk] = {
+          ...prev,
+          month: mk,
+          income: Number(inc.income) > 0 ? Math.round(Number(inc.income)) : (prev.income || 0),
+          categories: { ...(prev.categories || {}), ...(inc.categories || {}) },
+          topItems: { ...(prev.topItems || {}), ...(inc.topItems || {}) },
+          updatedAt: now
+        };
+      }
+      if (mKeys.length > 0) {
+        uiState.selectedMonth = mKeys[mKeys.length - 1];
+      }
+    }
+
+    if (snap.yearlyTopItems && typeof snap.yearlyTopItems === 'object') {
+      for (const [yk, yObj] of Object.entries(snap.yearlyTopItems)) {
+        if (!/^\d{4}$/.test(yk) || !yObj || !yObj.items) continue;
+        const prev = vault.yearlyTopItems[yk] || { items: {} };
+        vault.yearlyTopItems[yk] = {
+          updatedAt: now,
+          items: { ...(prev.items || {}), ...(yObj.items || {}) }
+        };
+      }
+    }
+
+    if (Array.isArray(snap.accounts) && snap.accounts.length > 0) {
+      for (const inc of snap.accounts) {
+        if (!inc || !inc.name) continue;
+        const owner = inc.owner || '공동';
+        const normName = String(inc.name).toLowerCase().replace(/\s+/g, '');
+        const matchIdx = vault.accounts.findIndex(
+          (a) =>
+            a.type === inc.type &&
+            (a.owner || '공동') === owner &&
+            a.name.toLowerCase().replace(/\s+/g, '') === normName
+        );
+        if (matchIdx >= 0) {
+          vault.accounts[matchIdx] = {
+            ...vault.accounts[matchIdx],
+            balance: Math.round(Number(inc.balance) || 0),
+            asOfDate: inc.asOfDate || now.slice(0, 10),
+            note: inc.note || vault.accounts[matchIdx].note || '',
+            updatedAt: now
+          };
+        } else {
+          vault.accounts.push({
+            id: `acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: String(inc.name).slice(0, 60),
+            type: inc.type || 'other',
+            owner,
+            balance: Math.round(Number(inc.balance) || 0),
+            asOfDate: inc.asOfDate || now.slice(0, 10),
+            note: String(inc.note || '').slice(0, 120),
+            updatedAt: now
+          });
+        }
+      }
+    }
+
+    if (snap.homePlan && typeof snap.homePlan === 'object') {
+      vault.homePlan = {
+        ...vault.homePlan,
+        updatedAt: now,
+        shared: { ...vault.homePlan.shared, ...(snap.homePlan.shared || {}) },
+        optionA: { ...vault.homePlan.optionA, ...(snap.homePlan.optionA || {}) },
+        optionB: { ...vault.homePlan.optionB, ...(snap.homePlan.optionB || {}) }
+      };
+    }
+
+    if (snap.budgetAnalysis && typeof snap.budgetAnalysis === 'object') {
+      vault.budgetAnalysis = {
+        ...snap.budgetAnalysis,
+        generatedAt: snap.budgetAnalysis.generatedAt || now
+      };
+    }
+  }
+
   function applyParsedFinancial(vault, parsed, selectedOwner) {
     const now = new Date().toISOString();
     vault.updatedAt = now;
@@ -1061,6 +1167,28 @@
         const file = e.target.files && e.target.files[0];
         e.target.value = '';
         if (!file) return;
+
+        const isJson = file.name.toLowerCase().endsWith('.json') || file.type === 'application/json';
+        if (isJson) {
+          uiState.uploading = true;
+          uiState.error = '';
+          uiState.lastUploadSummary = '';
+          rerender();
+          try {
+            const rawText = await file.text();
+            const snap = JSON.parse(rawText);
+            applyVaultSnapshot(vault, snap);
+            uiState.lastUploadSummary = snap.summary || 'JSON 데이터를 일괄 반영하고 동기화했습니다.';
+            uiState.uploading = false;
+            await persistData('데이터를 반영하고 비공개 저장소에 동기화했습니다');
+          } catch (err) {
+            uiState.uploading = false;
+            uiState.error = (err && err.message) || 'JSON 파일을 읽지 못했습니다.';
+            rerender();
+          }
+          return;
+        }
+
         if (!config.apiKey) {
           openSettingsError('명세서 자동 분석을 사용하려면 설정에서 AI API 키를 먼저 입력해 주세요.');
           return;
