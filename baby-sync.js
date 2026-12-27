@@ -97,7 +97,9 @@
         other: 300
       },
       budgetsUpdatedAt: '',
-      months: {}, // 'YYYY-MM': { month, income, categories: {...}, uploads: [...], updatedAt }
+      months: {}, // 'YYYY-MM': { month, income, categories: {...}, topItems: { catId: [{name, amount}] }, updatedAt }
+      yearlyTopItems: {}, // 'YYYY': { updatedAt, items: { catId: [{name, amount}] } }
+      budgetAnalysis: null, // { generatedAt, periodLabel, modelUsed, verdict, keep: [], trim: [], taxTips: [] }
       accounts: [], // { id, name, type, owner, balance, asOfDate, note, updatedAt }
       deletedAccountIds: [],
       homePlan: {
@@ -164,6 +166,28 @@
       }
     }
 
+    // Merge yearlyTopItems by YYYY (prefer newer updatedAt)
+    const yearlyTopItems = {};
+    const allYearKeys = new Set([
+      ...Object.keys((rv.yearlyTopItems && typeof rv.yearlyTopItems === 'object') ? rv.yearlyTopItems : {}),
+      ...Object.keys((lv.yearlyTopItems && typeof lv.yearlyTopItems === 'object') ? lv.yearlyTopItems : {})
+    ]);
+    for (const yk of allYearKeys) {
+      const ly = lv.yearlyTopItems && lv.yearlyTopItems[yk];
+      const ry = rv.yearlyTopItems && rv.yearlyTopItems[yk];
+      if (ly && !ry) yearlyTopItems[yk] = ly;
+      else if (!ly && ry) yearlyTopItems[yk] = ry;
+      else if (ly && ry) {
+        const lTs = new Date(ly.updatedAt || 0).getTime();
+        const rTs = new Date(ry.updatedAt || 0).getTime();
+        yearlyTopItems[yk] = lTs >= rTs ? ly : ry;
+      }
+    }
+
+    const lBaTs = lv.budgetAnalysis ? new Date(lv.budgetAnalysis.generatedAt || 0).getTime() : 0;
+    const rBaTs = rv.budgetAnalysis ? new Date(rv.budgetAnalysis.generatedAt || 0).getTime() : 0;
+    const budgetAnalysis = (lBaTs >= rBaTs ? lv.budgetAnalysis : rv.budgetAnalysis) || null;
+
     // Merge accounts with tombstones
     const delAcc = new Set([
       ...(Array.isArray(lv.deletedAccountIds) ? lv.deletedAccountIds : []),
@@ -223,6 +247,8 @@
       budgets,
       budgetsUpdatedAt,
       months,
+      yearlyTopItems,
+      budgetAnalysis,
       accounts,
       deletedAccountIds: Array.from(delAcc),
       homePlan,

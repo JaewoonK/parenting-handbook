@@ -9,15 +9,15 @@
   ];
 
   const BUDGET_CATEGORIES = [
-    { id: 'groceries', ko: '그로서리', en: 'Groceries' },
-    { id: 'dining', ko: '외식 · 식비', en: 'Dining' },
-    { id: 'shopping', ko: '쇼핑 · 생활', en: 'Shopping' },
-    { id: 'housing', ko: '주거 · 공과금', en: 'Housing & Utils' },
-    { id: 'transport', ko: '교통 · 차량', en: 'Transport' },
-    { id: 'childcare_edu', ko: '육아 · 교육', en: 'Childcare & Edu' },
-    { id: 'travel', ko: '여행 · 여가', en: 'Travel & Leisure' },
-    { id: 'health_ins', ko: '의료 · 보험', en: 'Health & Ins.' },
-    { id: 'other', ko: '기타', en: 'Other' }
+    { id: 'groceries', ko: '그로서리', en: 'Groceries', color: '#225446' },
+    { id: 'dining', ko: '외식 · 식비', en: 'Dining', color: '#c27d38' },
+    { id: 'shopping', ko: '쇼핑 · 생활', en: 'Shopping', color: '#5c6f91' },
+    { id: 'housing', ko: '주거 · 공과금', en: 'Housing & Utils', color: '#3b7a68' },
+    { id: 'transport', ko: '교통 · 차량', en: 'Transport', color: '#7b6b94' },
+    { id: 'childcare_edu', ko: '육아 · 교육', en: 'Childcare & Edu', color: '#4f8a70' },
+    { id: 'travel', ko: '여행 · 여가', en: 'Travel & Leisure', color: '#b55d4c' },
+    { id: 'health_ins', ko: '의료 · 보험', en: 'Health & Ins.', color: '#9e8c6c' },
+    { id: 'other', ko: '기타', en: 'Other', color: '#8a939e' }
   ];
 
   const ACCOUNT_TYPES = [
@@ -239,6 +239,35 @@
       spendingByMonth[month] = singleSpend.map;
     }
 
+    const parseTopItemsCatMap = (obj) => {
+      const out = {};
+      if (!obj || typeof obj !== 'object') return out;
+      for (const id of catIds) {
+        const arr = obj[id];
+        if (!Array.isArray(arr)) continue;
+        const cleaned = arr
+          .filter((item) => item && cleanStr(item.name) && num(item.amount) > 0)
+          .map((item) => ({
+            name: cleanStr(item.name).slice(0, 48),
+            amount: num(item.amount)
+          }))
+          .sort((a, b) => b.amount - a.amount)
+          .slice(0, 3);
+        if (cleaned.length > 0) out[id] = cleaned;
+      }
+      return out;
+    };
+
+    const topItemsByMonth = {};
+    if (parsed && parsed.topItemsByMonth && typeof parsed.topItemsByMonth === 'object') {
+      for (const [mk, catObj] of Object.entries(parsed.topItemsByMonth)) {
+        if (!/^\d{4}-\d{2}$/.test(mk)) continue;
+        const cleaned = parseTopItemsCatMap(catObj);
+        if (Object.keys(cleaned).length > 0) topItemsByMonth[mk] = cleaned;
+      }
+    }
+    const topItems = parseTopItemsCatMap(parsed && parsed.topItems);
+
     const validTypes = new Set(ACCOUNT_TYPES.map((t) => t.id));
     const accounts = Array.isArray(parsed && parsed.accounts)
       ? parsed.accounts
@@ -268,6 +297,8 @@
       hasSpending: Object.keys(spendingByMonth).length > 0,
       spending: singleSpend.map,
       spendingByMonth,
+      topItems,
+      topItemsByMonth,
       monthlyNetIncome,
       periodNetIncome,
       accounts
@@ -310,6 +341,9 @@ Rules:
    - "health_ins": medical bills, pharmacy, dental, health/life insurance
    - "other": uncategorized real spending
 4. For \`month\`: use the latest statement month "YYYY-MM". If the file is a multi-month or full-year spending report/CSV, populate \`spendingByMonth\` keyed by each "YYYY-MM" present (with each month's 9 category totals); if it only covers a single month, put that month in \`spendingByMonth\`.
+4b. Also extract the **Top 3 largest merchants/items per category** (aggregated by merchant name, USD rounded integer, no card/account numbers):
+   - Populate \`topItems\` with the overall top 3 items per category for the entire uploaded document.
+   - If the document has itemized transactions across specific months, also populate \`topItemsByMonth\` keyed by "YYYY-MM" with top 3 items per category for each month.
 5. If it is a paystub/payroll: set \`periodNetIncome\` to take-home pay for that pay period AND estimate \`monthlyNetIncome\` (e.g. biweekly × 2.167, semimonthly × 2, monthly × 1). Also if it is a bank statement with payroll direct deposits, sum the month's net payroll deposits into \`monthlyNetIncome\`. Otherwise 0.
 6. If the document shows account balances (checking/savings ending balance, or brokerage/retirement CSV/PDF with multiple accounts like 401k, Roth IRA, Individual Taxable, HSA, 529): list each distinct account in \`accounts\` with:
    - \`name\`: concise account label (e.g. "Checking", "401k", "Roth IRA", "Individual Brokerage", "529") — DO NOT include account numbers!
@@ -339,6 +373,15 @@ JSON schema:
       "travel": 0,
       "health_ins": 0,
       "other": 0
+    }
+  },
+  "topItems": {
+    "groceries": [{ "name": "Costco", "amount": 420 }],
+    "dining": [{ "name": "Local Cafe", "amount": 110 }]
+  },
+  "topItemsByMonth": {
+    "YYYY-MM": {
+      "groceries": [{ "name": "Costco", "amount": 420 }]
     }
   },
   "accounts": [
@@ -514,12 +557,181 @@ Return strictly valid JSON only:
     };
   }
 
+  function buildBudgetContextText(vault, periodCtx) {
+    const totals = computeAccountTotals(vault.accounts);
+    const rows = (periodCtx && Array.isArray(periodCtx.rows)) ? periodCtx.rows : [];
+    const lines = rows
+      .filter((r) => r.actual > 0 || r.target > 0)
+      .map((r) => {
+        const top = Array.isArray(r.topItems) && r.topItems.length > 0
+          ? ` | Top: ${r.topItems.map((it) => `${it.name} $${it.amount.toLocaleString()}`).join(', ')}`
+          : '';
+        return `- ${r.cat.ko} (${r.cat.id}): spent $${r.actual.toLocaleString()} (share ${r.sharePct}%, budget $${r.target.toLocaleString()})${top}`;
+      })
+      .join('\n');
+
+    const accLines = (vault.accounts || [])
+      .map((a) => `- ${a.name} (${a.type}, ${a.owner || '공동'}): $${(Number(a.balance) || 0).toLocaleString()}${a.note ? ` [${a.note}]` : ''}`)
+      .join('\n');
+
+    return `[Period: ${(periodCtx && periodCtx.periodLabel) || 'Current'} (${periodCtx && periodCtx.isAnnual ? 'Annual' : 'Monthly'})]
+- Net income (period): $${((periodCtx && periodCtx.periodIncome) || 0).toLocaleString()} (monthly base: $${(vault.monthlyIncome || 0).toLocaleString()})
+- Total spent: $${((periodCtx && periodCtx.totalActual) || 0).toLocaleString()} vs budget $${((periodCtx && periodCtx.totalBudget) || 0).toLocaleString()}
+- Category breakdown:
+${lines || '- (No spending logged yet)'}
+
+[Accounts Snapshot]
+- Liquid cash: $${totals.liquidCash.toLocaleString()} | Liquid taxable brokerage: $${totals.liquidBrokerage.toLocaleString()} | Retirement (401k/IRA/HSA): $${totals.retirementTotal.toLocaleString()} | Other/529: $${totals.otherTotal.toLocaleString()}
+${accLines || '- (No accounts logged yet)'}`;
+  }
+
+  async function analyzeBudget(vault, periodCtx, cfg) {
+    if (!cfg || !cfg.apiKey) {
+      throw new Error('설정에서 AI API 키를 먼저 입력해 주세요.');
+    }
+
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
+    const langRule = isEn
+      ? 'Write all JSON string values in ultra-concise, practical English.'
+      : '모든 JSON 텍스트 값은 미사여구 없이 아주 간결하고 실용적인 한국어로 작성하세요.';
+
+    const ctxText = buildBudgetContextText(vault, periodCtx);
+    const prompt = `You are a sharp, practical US household finance & tax advisor.
+${langRule}
+
+[Household Philosophy — IMPORTANT]
+- Young couple in their 30s raising a baby in the US.
+- They do NOT want extreme frugality that hurts quality of life.
+- Spending money to buy back time, sleep, and physical/mental energy is generally rational given their value of time.
+- Focus on: (1) high-ROI spending that is reasonable to keep, (2) genuinely low-ROI leaks or easy trims that don't hurt quality of life, and (3) concrete US tax-saving opportunities they might be missing (e.g., Dependent Care FSA, 401k/Backdoor Roth, HSA, 529 state deduction, Treasury MMF state-tax exemption, Tax-Loss Harvesting, Child Tax Credit — pick ONLY what is most relevant to their actual accounts/numbers!).
+
+${ctxText}
+
+[Output Rules — Ultra-concise, concrete numbers]
+- \`verdict\`: 1–2 short sentences giving an honest overall assessment of this period's spending.
+- \`keep\`: 2 short bullet strings (spending that looks reasonable / worth keeping for time & QoL).
+- \`trim\`: 2 short bullet strings (specific low-QoL-impact leaks or categories to watch, citing numbers/top items if available).
+- \`taxTips\`: 2–3 short bullet strings (concrete, high-impact US tax moves tailored to a young family with baby & their logged accounts).
+
+Return strictly valid JSON only:
+{
+  "verdict": "...",
+  "keep": ["...", "..."],
+  "trim": ["...", "..."],
+  "taxTips": ["...", "..."]
+}`;
+
+    const normalize = (p, modelUsed) => ({
+      generatedAt: new Date().toISOString(),
+      periodLabel: (periodCtx && periodCtx.periodLabel) || '',
+      modelUsed,
+      verdict: String((p && p.verdict) || '').trim(),
+      keep: Array.isArray(p && p.keep) ? p.keep.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 3) : [],
+      trim: Array.isArray(p && p.trim) ? p.trim.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 3) : [],
+      taxTips: Array.isArray(p && p.taxTips) ? p.taxTips.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 4) : []
+    });
+
+    if (cfg.provider === 'openai') {
+      const model = cfg.agentModel || 'gpt-4.1-mini';
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.25,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'Concise US personal finance & tax advisor. Return valid JSON only.' },
+            { role: 'user', content: prompt }
+          ]
+        })
+      });
+      if (!res.ok) throw new Error(`OpenAI 분석 오류 (${res.status})`);
+      const json = await res.json();
+      const content = json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+      return normalize(parseJsonSafely(content), model);
+    }
+
+    const { json, modelUsed } = await callGemini(cfg.apiKey, cfg.agentModel || 'gemini-3.8-flash', {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.25,
+        responseMimeType: 'application/json'
+      }
+    });
+    return normalize(parseJsonSafely(extractGeminiText(json)), modelUsed);
+  }
+
+  async function askBudgetQuestion(vault, periodCtx, question, history, cfg) {
+    if (!cfg || !cfg.apiKey) {
+      throw new Error('설정에서 AI API 키를 먼저 입력해 주세요.');
+    }
+    const q = String(question || '').trim();
+    if (!q) throw new Error('질문을 입력해 주세요.');
+
+    const isEn = window.HandbookI18n && window.HandbookI18n.getLang() === 'en';
+    const langRule = isEn
+      ? 'Answer in concise, practical English (max 5 short lines/bullets, concrete numbers, zero fluff).'
+      : '미사여구 없이 간결하고 실용적인 한국어로 답하세요 (핵심 수치 포함, 최대 5줄 이내).';
+
+    const ctxText = buildBudgetContextText(vault, periodCtx);
+    const recentHist = Array.isArray(history)
+      ? history
+          .slice(0, 3)
+          .reverse()
+          .map((h) => `Q: ${h.q}\nA: ${h.a}`)
+          .join('\n\n')
+      : '';
+
+    const prompt = `You are a concise US household finance, budget & tax advisor for a 30s couple with a baby who value time/energy over extreme frugality.
+${langRule}
+
+${ctxText}
+${recentHist ? `\n[Recent Q&A]\n${recentHist}\n` : ''}
+[User Question]
+${q}`;
+
+    if (cfg.provider === 'openai') {
+      const model = cfg.agentModel || 'gpt-4.1-mini';
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.25,
+          messages: [
+            { role: 'system', content: 'Ultra-concise US household finance & tax advisor.' },
+            { role: 'user', content: prompt }
+          ]
+        })
+      });
+      if (!res.ok) throw new Error(`OpenAI 응답 오류 (${res.status})`);
+      const json = await res.json();
+      const content = json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+      return { answer: String(content || '').trim(), modelUsed: model };
+    }
+
+    const { json, modelUsed } = await callGemini(cfg.apiKey, cfg.agentModel || 'gemini-3.8-flash', {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.25 }
+    });
+    return { answer: extractGeminiText(json), modelUsed };
+  }
+
   window.VaultAI = {
     BUDGET_CATEGORIES,
     ACCOUNT_TYPES,
     computeAccountTotals,
     calcHomeOption,
     parseFinancialDocument,
-    analyzeHomeAndBudget
+    analyzeHomeAndBudget,
+    analyzeBudget,
+    askBudgetQuestion
   };
 })();

@@ -1644,6 +1644,243 @@ input {
   padding: 10px 12px;
 }
 
+.vault-chart-card {
+  margin-top: 10px;
+}
+
+.vault-chart-grid {
+  display: grid;
+  grid-template-columns: 164px 1fr;
+  gap: 18px;
+  align-items: center;
+}
+
+.vault-donut-wrap {
+  position: relative;
+  width: 156px;
+  height: 156px;
+  margin: 0 auto;
+}
+
+.vault-donut-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.vault-donut-slice {
+  cursor: pointer;
+  transition: opacity 0.12s ease, stroke-width 0.12s ease;
+}
+
+.vault-donut-slice:hover {
+  opacity: 0.85;
+}
+
+.vault-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  text-align: center;
+}
+
+.vault-donut-total {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.vault-donut-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 1px;
+}
+
+.vault-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.vault-legend-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  font-family: inherit;
+  font-size: 12.8px;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.vault-legend-item:hover {
+  background: var(--bg);
+}
+
+.vault-legend-item.is-selected {
+  background: var(--accent-bg);
+  border-color: rgba(34, 84, 70, 0.25);
+}
+
+.vault-legend-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.vault-legend-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vault-legend-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.vault-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.vault-top3-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.vault-top3-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vault-top3-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.vault-top3-rank {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.vault-top3-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.vault-top3-amt {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.vault-cat-row {
+  cursor: pointer;
+}
+
+.vault-cat-row:hover td {
+  background: var(--bg);
+}
+
+.vault-cat-row.is-selected td {
+  background: var(--accent-bg);
+}
+
+.vault-comment-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.vault-qa-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.vault-qa-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  font-size: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+}
+
+.vault-qa-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.vault-qa-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vault-qa-item {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 9px 11px;
+}
+
+.vault-qa-q {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+.vault-qa-a {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
 .joy-model-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1679,7 +1916,9 @@ input {
   }
 
   .vault-kpi-3,
-  .vault-edit-grid {
+  .vault-edit-grid,
+  .vault-chart-grid,
+  .vault-comment-grid {
     grid-template-columns: 1fr;
   }
 

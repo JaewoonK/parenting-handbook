@@ -5,8 +5,13 @@
     subTab: 'budget', // 'budget' | 'assets' | 'notes'
     periodMode: 'monthly', // 'monthly' | 'annual'
     selectedMonth: new Date().toISOString().slice(0, 7),
+    selectedCategory: '', // category id clicked for Top 3 drilldown
     uploading: false,
     uploadOwner: '본인', // '본인' | '배우자' | '공동'
+    analyzingBudget: false,
+    askingBudget: false,
+    qaDraft: '',
+    qaHistory: [], // [{ q, a, at }]
     analyzingHome: false,
     error: '',
     lastUploadSummary: '',
@@ -41,6 +46,7 @@
     const def = window.JoySync.createEmptyVault();
     data.vault.budgets = { ...def.budgets, ...(data.vault.budgets || {}) };
     data.vault.months = data.vault.months && typeof data.vault.months === 'object' ? data.vault.months : {};
+    data.vault.yearlyTopItems = data.vault.yearlyTopItems && typeof data.vault.yearlyTopItems === 'object' ? data.vault.yearlyTopItems : {};
     data.vault.accounts = Array.isArray(data.vault.accounts) ? data.vault.accounts : [];
     data.vault.deletedAccountIds = Array.isArray(data.vault.deletedAccountIds) ? data.vault.deletedAccountIds : [];
     data.vault.notes = Array.isArray(data.vault.notes) ? data.vault.notes : [];
@@ -72,6 +78,218 @@
     return found ? (isEn ? found.en : found.ko) : typeId;
   }
 
+  function getTopItemsForCategory(vault, isAnnual, selectedMonth, selectedYear, yearMonthKeys, catId) {
+    if (!isAnnual) {
+      const mObj = vault.months && vault.months[selectedMonth];
+      const list = mObj && mObj.topItems && Array.isArray(mObj.topItems[catId]) ? mObj.topItems[catId] : [];
+      return list.slice(0, 3);
+    }
+
+    // Annual: aggregate monthly top items first; fall back to yearlyTopItems if monthly breakdown wasn't itemized
+    const agg = new Map();
+    for (const mk of yearMonthKeys) {
+      const mObj = vault.months && vault.months[mk];
+      const list = mObj && mObj.topItems && Array.isArray(mObj.topItems[catId]) ? mObj.topItems[catId] : [];
+      for (const it of list) {
+        if (!it || !it.name) continue;
+        const key = it.name.trim().toLowerCase();
+        const prev = agg.get(key);
+        if (prev) {
+          prev.amount += Number(it.amount) || 0;
+        } else {
+          agg.set(key, { name: it.name.trim(), amount: Number(it.amount) || 0 });
+        }
+      }
+    }
+    const yearlyObj = vault.yearlyTopItems && vault.yearlyTopItems[selectedYear];
+    const yearlyList = yearlyObj && yearlyObj.items && Array.isArray(yearlyObj.items[catId]) ? yearlyObj.items[catId] : [];
+    if (yearlyList.length > 0) {
+      return yearlyList.slice(0, 3);
+    }
+    return Array.from(agg.values())
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 3);
+  }
+
+  function computeBudgetPeriodContext(vault) {
+    const months = getAvailableMonths(vault);
+    if (!months.includes(uiState.selectedMonth)) {
+      uiState.selectedMonth = months[0];
+    }
+
+    const isAnnual = uiState.periodMode === 'annual';
+    const selectedYear = uiState.selectedMonth.slice(0, 4);
+    const yearMonthKeys = Object.keys(vault.months || {}).filter((k) => k.startsWith(selectedYear + '-'));
+    const curMonthObj = (vault.months && vault.months[uiState.selectedMonth]) || { categories: {}, income: 0 };
+
+    const cats = window.VaultAI.BUDGET_CATEGORIES;
+    let totalBudget = 0;
+    let totalActual = 0;
+
+    const rows = cats.map((c) => {
+      const mTarget = Number(vault.budgets[c.id]) || 0;
+      const target = isAnnual ? mTarget * 12 : mTarget;
+      let actual = 0;
+      if (isAnnual) {
+        for (const mk of yearMonthKeys) {
+          const mCats = (vault.months[mk] && vault.months[mk].categories) || {};
+          actual += Number(mCats[c.id]) || 0;
+        }
+      } else {
+        actual = Number((curMonthObj.categories && curMonthObj.categories[c.id]) || 0);
+      }
+      totalBudget += target;
+      totalActual += actual;
+      const diff = target - actual;
+      const pct = target > 0 ? Math.min(100, Math.round((actual / target) * 100)) : (actual > 0 ? 100 : 0);
+      const isOver = target > 0 && actual > target;
+      const topItems = getTopItemsForCategory(vault, isAnnual, uiState.selectedMonth, selectedYear, yearMonthKeys, c.id);
+      return { cat: c, target, mTarget, actual, diff, pct, isOver, sharePct: 0, topItems };
+    });
+
+    for (const r of rows) {
+      r.sharePct = totalActual > 0 ? Math.round((r.actual / totalActual) * 100) : 0;
+    }
+
+    const monthlyIncome = Number(curMonthObj.income) || Number(vault.monthlyIncome) || 0;
+    const periodIncome = isAnnual ? monthlyIncome * 12 : monthlyIncome;
+    const netSavings = periodIncome > 0 ? periodIncome - totalActual : 0;
+    const savingsRate = periodIncome > 0 ? Math.round((netSavings / periodIncome) * 100) : null;
+    const periodLabel = isAnnual ? `${selectedYear}년` : uiState.selectedMonth;
+
+    return {
+      months,
+      isAnnual,
+      selectedYear,
+      yearMonthKeys,
+      rows,
+      totalBudget,
+      totalActual,
+      monthlyIncome,
+      periodIncome,
+      netSavings,
+      savingsRate,
+      periodLabel
+    };
+  }
+
+  function renderDonutSection(ctx, isEn) {
+    const activeRows = ctx.rows
+      .filter((r) => r.actual > 0)
+      .sort((a, b) => b.actual - a.actual);
+
+    if (activeRows.length === 0) return '';
+
+    const r = 56;
+    const cx = 76;
+    const cy = 76;
+    const circ = 2 * Math.PI * r;
+    let accLen = 0;
+
+    const slicesSvg = activeRows
+      .map((row) => {
+        const frac = row.actual / ctx.totalActual;
+        const segLen = Math.max(0.5, frac * circ);
+        const offset = -accLen;
+        accLen += segLen;
+        const isSel = uiState.selectedCategory === row.cat.id;
+        return `
+          <circle
+            class="vault-donut-slice ${isSel ? 'is-selected' : ''}"
+            data-select-vcat="${row.cat.id}"
+            cx="${cx}"
+            cy="${cy}"
+            r="${r}"
+            fill="none"
+            stroke="${row.cat.color || '#225446'}"
+            stroke-width="${isSel ? 24 : 20}"
+            stroke-dasharray="${segLen.toFixed(2)} ${circ.toFixed(2)}"
+            stroke-dashoffset="${offset.toFixed(2)}"
+          >
+            <title>${escapeHtml(getCategoryLabel(row.cat, isEn))}: ${fmtUsd(row.actual)} (${row.sharePct}%)</title>
+          </circle>
+        `;
+      })
+      .join('');
+
+    const selectedRow = uiState.selectedCategory
+      ? ctx.rows.find((row) => row.cat.id === uiState.selectedCategory)
+      : null;
+
+    return `
+      <div class="joy-card vault-chart-card">
+        <div class="vault-chart-grid">
+          <div class="vault-donut-wrap">
+            <svg viewBox="0 0 152 152" class="vault-donut-svg" role="img" aria-label="${isEn ? 'Spending share chart' : '지출 비중 파이 차트'}">
+              <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--surface-subtle)" stroke-width="20" />
+              <g transform="rotate(-90 ${cx} ${cy})">
+                ${slicesSvg}
+              </g>
+            </svg>
+            <div class="vault-donut-center">
+              <div class="vault-donut-total">${fmtUsd(ctx.totalActual)}</div>
+              <div class="vault-donut-sub">${escapeHtml(ctx.periodLabel)}</div>
+            </div>
+          </div>
+
+          <div class="vault-legend">
+            ${activeRows.map((row) => {
+              const isSel = uiState.selectedCategory === row.cat.id;
+              return `
+                <button type="button" class="vault-legend-item ${isSel ? 'is-selected' : ''}" data-select-vcat="${row.cat.id}">
+                  <span class="vault-legend-left">
+                    <span class="vault-dot" style="background:${row.cat.color || '#225446'}"></span>
+                    <span class="vault-legend-name">${escapeHtml(getCategoryLabel(row.cat, isEn))}</span>
+                  </span>
+                  <span class="vault-legend-right">
+                    <strong>${row.sharePct}%</strong>
+                    <span class="joy-td-muted">${fmtUsd(row.actual)}</span>
+                  </span>
+                </button>
+              `;
+            }).join('')}
+            <div class="joy-meta-foot" style="margin-top:4px">
+              ${isEn ? 'Click a category or slice to see Top 3 items.' : '항목이나 차트를 클릭하면 Top 3 지출 내역이 펼쳐집니다.'}
+            </div>
+          </div>
+        </div>
+
+        ${selectedRow ? `
+          <div class="vault-top3-box">
+            <div class="joy-pattern-head" style="margin-bottom:6px">
+              <div class="vault-legend-left">
+                <span class="vault-dot" style="background:${selectedRow.cat.color || '#225446'}"></span>
+                <strong style="font-size:13.5px">${escapeHtml(getCategoryLabel(selectedRow.cat, isEn))} · Top 3</strong>
+                <span class="joy-tag">${fmtUsd(selectedRow.actual)} (${selectedRow.sharePct}%)</span>
+              </div>
+              <button type="button" class="joy-text-btn" data-select-vcat="${selectedRow.cat.id}">${isEn ? 'Close' : '닫기'}</button>
+            </div>
+            ${selectedRow.topItems.length > 0 ? `
+              <div class="vault-top3-list">
+                ${selectedRow.topItems.map((it, idx) => {
+                  const itemPct = selectedRow.actual > 0 ? Math.min(100, Math.round((it.amount / selectedRow.actual) * 100)) : 0;
+                  return `
+                    <div class="vault-top3-row">
+                      <span class="vault-top3-rank">${idx + 1}</span>
+                      <span class="vault-top3-name">${escapeHtml(it.name)}</span>
+                      <span class="vault-top3-amt">${fmtUsd(it.amount)} <span class="joy-td-muted">(${itemPct}%)</span></span>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : `
+              <p class="joy-hint" style="margin:0">
+                ${isEn
+                  ? 'Re-upload your PDF/CSV statement to automatically extract Top 3 merchants for this category.'
+                  : '명세서 PDF·CSV를 업로드(또는 재업로드)하면 이 항목의 Top 3 지출 내역이 자동으로 추출됩니다.'}
+              </p>
+            `}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
   function renderUploadCard(isEn, modeHint) {
     return `
       <section class="block">
@@ -99,52 +317,16 @@
   }
 
   function renderBudgetSubTab(vault, isEn) {
-    const months = getAvailableMonths(vault);
-    if (!months.includes(uiState.selectedMonth)) {
-      uiState.selectedMonth = months[0];
-    }
-
-    const isAnnual = uiState.periodMode === 'annual';
-    const selectedYear = uiState.selectedMonth.slice(0, 4);
-    const yearMonthKeys = Object.keys(vault.months || {}).filter((k) => k.startsWith(selectedYear + '-'));
-    const curMonthObj = (vault.months && vault.months[uiState.selectedMonth]) || { categories: {}, income: 0 };
-
-    // Calculate displayed actuals & targets
-    const cats = window.VaultAI.BUDGET_CATEGORIES;
-    let totalBudget = 0;
-    let totalActual = 0;
-
-    const rows = cats.map((c) => {
-      const mTarget = Number(vault.budgets[c.id]) || 0;
-      const target = isAnnual ? mTarget * 12 : mTarget;
-      let actual = 0;
-      if (isAnnual) {
-        for (const mk of yearMonthKeys) {
-          const mCats = (vault.months[mk] && vault.months[mk].categories) || {};
-          actual += Number(mCats[c.id]) || 0;
-        }
-      } else {
-        actual = Number((curMonthObj.categories && curMonthObj.categories[c.id]) || 0);
-      }
-      totalBudget += target;
-      totalActual += actual;
-      const diff = target - actual;
-      const pct = target > 0 ? Math.min(100, Math.round((actual / target) * 100)) : (actual > 0 ? 100 : 0);
-      const isOver = target > 0 && actual > target;
-      return { cat: c, target, mTarget, actual, diff, pct, isOver };
-    });
-
-    const monthlyIncome = Number(curMonthObj.income) || Number(vault.monthlyIncome) || 0;
-    const periodIncome = isAnnual ? monthlyIncome * 12 : monthlyIncome;
-    const netSavings = periodIncome > 0 ? periodIncome - totalActual : 0;
-    const savingsRate = periodIncome > 0 ? Math.round((netSavings / periodIncome) * 100) : null;
+    const ctx = computeBudgetPeriodContext(vault);
+    const { months, isAnnual, selectedYear, yearMonthKeys, rows, totalBudget, totalActual, periodIncome, netSavings, savingsRate } = ctx;
+    const analysis = vault.budgetAnalysis;
 
     return `
       ${renderUploadCard(
         isEn,
         isEn
-          ? 'Upload paystubs, bank/card statements, or brokerage CSV/PDF. Auto-categorizes spending and updates balances.'
-          : '페이롤·은행·카드 명세서나 증권사 포지션 CSV/PDF를 올리면 수입·카테고리별 지출·계좌 잔액을 자동 반영합니다.'
+          ? 'Upload paystubs, bank/card statements, or brokerage CSV/PDF. Auto-categorizes spending, Top 3 items, and balances.'
+          : '페이롤·은행·카드 명세서나 증권사 포지션 CSV/PDF를 올리면 수입·항목별 지출·Top 3 내역·계좌 잔액을 자동 반영합니다.'
       )}
 
       <!-- Top 3 KPI Summary -->
@@ -170,7 +352,7 @@
         </div>
       </section>
 
-      <!-- Budget vs Actual Table -->
+      <!-- Budget vs Actual + Pie Chart -->
       <section class="block">
         <div class="vault-toolbar">
           <div class="vault-toolbar-left">
@@ -195,6 +377,8 @@
             ` : ''}
           </div>
         </div>
+
+        ${!uiState.editingBudgets && !uiState.editingActuals ? renderDonutSection(ctx, isEn) : ''}
 
         ${uiState.editingBudgets || uiState.editingActuals ? `
           <form id="vault-grid-form" class="joy-card" style="margin-top:10px">
@@ -235,9 +419,13 @@
                 </tr>
               </thead>
               <tbody>
-                ${rows.map((r) => `
-                  <tr>
-                    <td><strong>${escapeHtml(getCategoryLabel(r.cat, isEn))}</strong></td>
+                ${rows.map((r) => {
+                  const isSel = uiState.selectedCategory === r.cat.id;
+                  return `
+                  <tr class="vault-cat-row ${isSel ? 'is-selected' : ''}" data-select-vcat="${r.cat.id}">
+                    <td>
+                      <span class="vault-dot" style="background:${r.cat.color || '#225446'};margin-right:6px"></span><strong>${escapeHtml(getCategoryLabel(r.cat, isEn))}</strong>
+                    </td>
                     <td>${fmtUsd(r.target)}</td>
                     <td>${fmtUsd(r.actual)}</td>
                     <td class="${r.isOver ? 'vault-over' : 'vault-ok'}">${r.diff >= 0 ? `+${fmtUsd(r.diff)}` : fmtUsd(r.diff)}</td>
@@ -247,7 +435,8 @@
                       </div>
                     </td>
                   </tr>
-                `).join('')}
+                `;
+                }).join('')}
               </tbody>
               <tfoot>
                 <tr class="vault-total-row">
@@ -261,6 +450,87 @@
             </table>
           </div>
         `}
+      </section>
+
+      <!-- AI Spending & Tax Commentary + Quick Ask Window -->
+      <section class="block">
+        <div class="joy-card">
+          <div class="vault-toolbar" style="margin-bottom:10px">
+            <div>
+              <div class="joy-focus-title" style="margin-bottom:2px">${isEn ? 'AI Spending & Tax Check' : 'AI 지출 · 절세 코멘트'}</div>
+              <div class="joy-meta-foot">${isEn ? 'Balanced for time & quality of life — spots easy trims & missed US tax moves.' : '시간·체력 가치 우선 기준 · 합리적 지출 vs 줄일 여지 · 놓치기 쉬운 절세 체크'}</div>
+            </div>
+            <button type="button" id="vault-analyze-budget" class="joy-primary-btn" ${uiState.analyzingBudget ? 'disabled' : ''}>
+              ${uiState.analyzingBudget ? (isEn ? 'Checking…' : '분석 중…') : (analysis ? (isEn ? 'Refresh' : '다시 분석') : (isEn ? 'Analyze' : '코멘트 받기'))}
+            </button>
+          </div>
+
+          ${analysis ? `
+            ${analysis.verdict ? `<div class="tldr-box" style="margin-bottom:12px">${escapeHtml(analysis.verdict)}</div>` : ''}
+            <div class="vault-comment-grid">
+              ${Array.isArray(analysis.keep) && analysis.keep.length > 0 ? `
+                <div class="vault-risk-box">
+                  <div class="joy-focus-title" style="margin-bottom:4px;color:var(--accent)">${isEn ? 'Worth Keeping' : '합리적 · 유지 OK'}</div>
+                  <ul class="guide-list" style="margin:0">
+                    ${analysis.keep.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}
+                  </ul>
+                </div>
+              ` : ''}
+              ${Array.isArray(analysis.trim) && analysis.trim.length > 0 ? `
+                <div class="vault-risk-box">
+                  <div class="joy-focus-title" style="margin-bottom:4px;color:var(--warn)">${isEn ? 'Easy Trims' : '줄여볼 여지'}</div>
+                  <ul class="guide-list" style="margin:0">
+                    ${analysis.trim.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}
+                  </ul>
+                </div>
+              ` : ''}
+            </div>
+            ${Array.isArray(analysis.taxTips) && analysis.taxTips.length > 0 ? `
+              <div class="vault-risk-box" style="margin-top:10px">
+                <div class="joy-focus-title" style="margin-bottom:4px">${isEn ? 'Tax Optimization Check' : '놓치기 쉬운 절세 체크'}</div>
+                <ul class="guide-list" style="margin:0">
+                  ${analysis.taxTips.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}
+                </ul>
+              </div>
+            ` : ''}
+          ` : `
+            <p class="joy-hint" style="margin:0">
+              ${isEn
+                ? 'Click "Analyze" for a concise check on your current spending mix and US tax-saving opportunities.'
+                : '"코멘트 받기"를 누르면 현재 기간 지출과 계좌를 바탕으로 과도한 절약 없이 줄일 부분과 절세 포인트를 짧게 짚어줍니다.'}
+            </p>
+          `}
+
+          <div class="nav-divider" style="margin:14px 0 12px"></div>
+
+          <form id="vault-qa-form" class="vault-qa-bar">
+            <input
+              id="vault-qa-input"
+              type="text"
+              class="vault-qa-input"
+              value="${escapeHtml(uiState.qaDraft)}"
+              placeholder="${isEn ? 'Ask about spending, budget, or taxes (e.g. Any tax moves before year-end?)' : '지출·예산·절세 무엇이든 질문 (예: 외식비 적정선? 올해 챙길 절세?)'}"
+              ${uiState.askingBudget ? 'disabled' : ''}
+            />
+            <button type="submit" class="action-btn is-active" ${uiState.askingBudget ? 'disabled' : ''}>
+              ${uiState.askingBudget ? (isEn ? '…' : '답변 중…') : (isEn ? 'Ask' : '질문')}
+            </button>
+          </form>
+
+          ${uiState.qaHistory.length > 0 ? `
+            <div class="vault-qa-list">
+              ${uiState.qaHistory.map((item) => `
+                <div class="vault-qa-item">
+                  <div class="vault-qa-q">Q. ${escapeHtml(item.q)}</div>
+                  <div class="vault-qa-a">${escapeHtml(item.a).replace(/\n/g, '<br>')}</div>
+                </div>
+              `).join('')}
+              <div style="text-align:right;margin-top:4px">
+                <button type="button" id="vault-qa-clear" class="joy-text-btn">${isEn ? 'Clear Q&A' : '대화 지우기'}</button>
+              </div>
+            </div>
+          ` : ''}
+        </div>
       </section>
     `;
   }
@@ -640,17 +910,32 @@
       : (parsed.hasSpending ? { [parsed.month]: parsed.spending } : {});
 
     const monthKeys = Object.keys(byMonth).sort();
+    const topByMonth = (parsed.topItemsByMonth && typeof parsed.topItemsByMonth === 'object') ? parsed.topItemsByMonth : {};
+    const reportTop = (parsed.topItems && typeof parsed.topItems === 'object') ? parsed.topItems : {};
+
     for (const mKey of monthKeys) {
-      const existing = (vault.months && vault.months[mKey]) || { month: mKey, income: 0, categories: {}, updatedAt: now };
+      const existing = (vault.months && vault.months[mKey]) || { month: mKey, income: 0, categories: {}, topItems: {}, updatedAt: now };
       const incomingCats = byMonth[mKey] || {};
       // Update present categories without double-counting on re-upload, preserving other categories (e.g. rent from checking)
       const nextCats = { ...(existing.categories || {}), ...incomingCats };
+      const incomingTop = topByMonth[mKey] || (monthKeys.length === 1 ? reportTop : {});
+      const nextTop = { ...(existing.topItems || {}), ...incomingTop };
       vault.months[mKey] = {
         ...existing,
         month: mKey,
         income: mKey === parsed.month && parsed.monthlyNetIncome > 0 ? parsed.monthlyNetIncome : (existing.income || 0),
         categories: nextCats,
+        topItems: nextTop,
         updatedAt: now
+      };
+    }
+
+    if (monthKeys.length > 1 && Object.keys(reportTop).length > 0) {
+      const yearKey = (parsed.month || monthKeys[monthKeys.length - 1]).slice(0, 4);
+      const prevYear = (vault.yearlyTopItems && vault.yearlyTopItems[yearKey]) || { items: {} };
+      vault.yearlyTopItems[yearKey] = {
+        updatedAt: now,
+        items: { ...(prevYear.items || {}), ...reportTop }
       };
     }
     if (monthKeys.length > 0) {
@@ -747,6 +1032,85 @@
           uiState.error = (err && err.message) || '파일 분석에 실패했습니다.';
           rerender();
         }
+      });
+    }
+
+    // Category selection for Top 3 drilldown (pie slice, legend, or table row)
+    container.querySelectorAll('[data-select-vcat]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const catId = el.dataset.selectVcat;
+        uiState.selectedCategory = uiState.selectedCategory === catId ? '' : catId;
+        rerender();
+      });
+    });
+
+    // AI Budget & Tax commentary
+    const analyzeBudgetBtn = container.querySelector('#vault-analyze-budget');
+    if (analyzeBudgetBtn) {
+      analyzeBudgetBtn.addEventListener('click', async () => {
+        if (!config.apiKey) {
+          openSettingsError('AI 코멘트를 받으려면 설정에서 AI API 키를 먼저 입력해 주세요.');
+          return;
+        }
+        uiState.analyzingBudget = true;
+        uiState.error = '';
+        rerender();
+        try {
+          const periodCtx = computeBudgetPeriodContext(vault);
+          const result = await window.VaultAI.analyzeBudget(vault, periodCtx, config);
+          vault.budgetAnalysis = result;
+          vault.updatedAt = new Date().toISOString();
+          uiState.analyzingBudget = false;
+          await persistData('지출 · 절세 코멘트를 업데이트했습니다');
+        } catch (err) {
+          uiState.analyzingBudget = false;
+          uiState.error = (err && err.message) || 'AI 코멘트 생성에 실패했습니다.';
+          rerender();
+        }
+      });
+    }
+
+    // Simple AI Q&A window in Budget tab
+    const qaInput = container.querySelector('#vault-qa-input');
+    if (qaInput) {
+      qaInput.addEventListener('input', (e) => {
+        uiState.qaDraft = e.target.value;
+      });
+    }
+
+    const qaForm = container.querySelector('#vault-qa-form');
+    if (qaForm) {
+      qaForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const q = uiState.qaDraft.trim();
+        if (!q) return;
+        if (!config.apiKey) {
+          openSettingsError('AI 질문을 사용하려면 설정에서 AI API 키를 먼저 입력해 주세요.');
+          return;
+        }
+        uiState.askingBudget = true;
+        uiState.error = '';
+        rerender();
+        try {
+          const periodCtx = computeBudgetPeriodContext(vault);
+          const { answer } = await window.VaultAI.askBudgetQuestion(vault, periodCtx, q, uiState.qaHistory, config);
+          uiState.qaHistory = [{ q, a: answer, at: new Date().toISOString() }, ...uiState.qaHistory].slice(0, 5);
+          uiState.qaDraft = '';
+          uiState.askingBudget = false;
+          rerender();
+        } catch (err) {
+          uiState.askingBudget = false;
+          uiState.error = (err && err.message) || 'AI 질문에 답하지 못했습니다.';
+          rerender();
+        }
+      });
+    }
+
+    const qaClearBtn = container.querySelector('#vault-qa-clear');
+    if (qaClearBtn) {
+      qaClearBtn.addEventListener('click', () => {
+        uiState.qaHistory = [];
+        rerender();
       });
     }
 
@@ -1026,7 +1390,12 @@
 
   function resetState() {
     uiState.subTab = 'budget';
+    uiState.selectedCategory = '';
     uiState.uploading = false;
+    uiState.analyzingBudget = false;
+    uiState.askingBudget = false;
+    uiState.qaDraft = '';
+    uiState.qaHistory = [];
     uiState.analyzingHome = false;
     uiState.error = '';
     uiState.lastUploadSummary = '';
