@@ -238,6 +238,7 @@
       const mRate = rateR / 12;
 
       const points = [{ year: 0, liquid: Math.round(liquid), homeEquity: 0, netWorth: Math.round(liquid) }];
+      const monthlyPoints = [{ month: 0, year: 0, netWorth: Math.round(liquid) }];
 
       for (let m = 1; m <= 120; m++) {
         if (m > 1) {
@@ -277,14 +278,17 @@
 
         liquid += preHousingSurplus - housingOut;
 
+        const netEqNow = bought ? Math.max(0, homeVal * (1 - sellPct) - loan) : 0;
+        const netWorthNow = Math.round(liquid + netEqNow);
+        monthlyPoints.push({ month: m, year: m / 12, netWorth: netWorthNow });
+
         if (m % 12 === 0) {
           const yr = m / 12;
-          const netEq = bought ? Math.max(0, homeVal * (1 - sellPct) - loan) : 0;
           points.push({
             year: yr,
             liquid: Math.round(liquid),
-            homeEquity: Math.round(netEq),
-            netWorth: Math.round(liquid + netEq)
+            homeEquity: Math.round(netEqNow),
+            netWorth: netWorthNow
           });
         }
       }
@@ -312,7 +316,8 @@
         totalEconomicMonthly: directMonthlyUnrec + monthlyOppCost,
         yr5: points[5],
         yr10: points[10],
-        points
+        points,
+        monthlyPoints
       };
     }
 

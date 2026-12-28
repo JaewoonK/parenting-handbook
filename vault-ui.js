@@ -563,7 +563,7 @@
       { key: 'C', data: proj.C, color: '#5c6f91', short: 'C' }
     ];
 
-    const allVals = series.flatMap((s) => s.data.points.map((p) => p.netWorth));
+    const allVals = series.flatMap((s) => (s.data.monthlyPoints || s.data.points).map((p) => p.netWorth));
     const maxVal = Math.max(100000, ...allVals);
     const minVal = Math.min(0, ...allVals);
     const span = Math.max(1, maxVal - minVal);
@@ -599,12 +599,13 @@
     `).join('');
 
     const linesSvg = series.map((s) => {
-      const d = s.data.points
+      const pts = s.data.monthlyPoints || s.data.points;
+      const d = pts
         .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${xOf(p.year).toFixed(1)},${yOf(p.netWorth).toFixed(1)}`)
         .join(' ');
-      const last = s.data.points[s.data.points.length - 1];
+      const last = pts[pts.length - 1];
       return `
-        <path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
         <circle cx="${xOf(last.year).toFixed(1)}" cy="${yOf(last.netWorth).toFixed(1)}" r="3.5" fill="${s.color}" />
       `;
     }).join('');
