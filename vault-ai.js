@@ -17,7 +17,8 @@
     { id: 'childcare_edu', ko: '육아 · 교육', en: 'Childcare & Edu', color: '#4f8a70' },
     { id: 'travel', ko: '여행 · 여가', en: 'Travel & Leisure', color: '#b55d4c' },
     { id: 'health_ins', ko: '의료 · 보험', en: 'Health & Ins.', color: '#9e8c6c' },
-    { id: 'other', ko: '기타', en: 'Other', color: '#8a939e' }
+    { id: 'debt', ko: '부채 상환', en: 'Debt Repayment', color: '#8f4f4f' },
+    { id: 'other', ko: '기타 · 비상금', en: 'Other / Buffer', color: '#8a939e' }
   ];
 
   const ACCOUNT_TYPES = [
@@ -466,7 +467,7 @@
 Rules:
 1. Identify \`docType\`: "payroll", "spending", "accounts", or "mixed".
 2. NEVER count internal transfers, credit card autopay payments, or investment transfers as spending! Only count real consumption expenses.
-3. Map spending transactions (in USD, rounded integers) into these exact 9 categories:
+3. Map spending transactions (in USD, rounded integers) into these exact 10 categories:
    - "groceries": supermarkets, grocery stores, wholesale clubs food
    - "dining": restaurants, cafes, takeout, delivery
    - "shopping": retail, online shopping, apparel, home goods, subscriptions
@@ -475,7 +476,8 @@ Rules:
    - "childcare_edu": daycare, baby gear/supplies, tuition, books, classes
    - "travel": flights, hotels, vacation, entertainment
    - "health_ins": medical bills, pharmacy, dental, health/life insurance
-   - "other": uncategorized real spending
+   - "debt": student/personal/family loan repayments (NEVER credit card autopays)
+   - "other": uncategorized real spending or emergency buffer
 4. For \`month\`: use the latest statement month "YYYY-MM". If the file is a multi-month or full-year spending report/CSV, populate \`spendingByMonth\` keyed by each "YYYY-MM" present (with each month's 9 category totals); if it only covers a single month, put that month in \`spendingByMonth\`.
 4b. Also extract the **Top 3 largest merchants/items per category** (aggregated by merchant name, USD rounded integer, no card/account numbers):
    - Populate \`topItems\` with the overall top 3 items per category for the entire uploaded document.
@@ -508,6 +510,7 @@ JSON schema:
       "childcare_edu": 0,
       "travel": 0,
       "health_ins": 0,
+      "debt": 0,
       "other": 0
     }
   },

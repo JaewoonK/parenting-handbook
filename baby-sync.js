@@ -94,6 +94,7 @@
         childcare_edu: 500,
         travel: 400,
         health_ins: 300,
+        debt: 0,
         other: 300
       },
       budgetsUpdatedAt: '',
