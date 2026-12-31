@@ -3,7 +3,8 @@
 
   const uiState = {
     subTab: 'budget', // 'budget' | 'assets' | 'notes'
-    periodMode: 'monthly', // 'monthly' | 'annual'
+    periodMode: 'annual', // 'annual' | 'monthly'
+    selectedYear: '2027',
     selectedMonth: new Date().toISOString().slice(0, 7),
     selectedCategory: '', // category id clicked for Top 3 drilldown
     uploading: false,
@@ -64,10 +65,33 @@
     return data.vault;
   }
 
-  function getAvailableMonths(vault) {
-    const cur = new Date().toISOString().slice(0, 7);
-    const keys = new Set(Object.keys(vault.months || {}));
-    keys.add(cur);
+  function getAvailableYears(vault) {
+    const curYear = new Date().getFullYear();
+    const years = new Set([String(curYear), '2027']);
+    for (const mk of Object.keys(vault.months || {})) {
+      if (/^\d{4}-\d{2}$/.test(mk)) years.add(mk.slice(0, 4));
+    }
+    return Array.from(years).sort().reverse();
+  }
+
+  function getAvailableMonthsForYear(vault, year) {
+    const keys = new Set();
+    for (const mk of Object.keys(vault.months || {})) {
+      if (mk.startsWith(year + '-')) keys.add(mk);
+    }
+    const now = new Date();
+    const curY = String(now.getFullYear());
+    const curM = now.getMonth() + 1;
+    if (year === curY) {
+      keys.add(`${curY}-${String(curM).padStart(2, '0')}`);
+    } else if (Number(year) > Number(curY)) {
+      for (let m = 1; m <= 12; m++) {
+        keys.add(`${year}-${String(m).padStart(2, '0')}`);
+      }
+    }
+    if (keys.size === 0) {
+      keys.add(`${year}-01`);
+    }
     return Array.from(keys).sort().reverse();
   }
 
@@ -114,24 +138,41 @@
   }
 
   function computeBudgetPeriodContext(vault) {
-    const months = getAvailableMonths(vault);
-    if (!months.includes(uiState.selectedMonth)) {
-      uiState.selectedMonth = months[0];
+    const years = getAvailableYears(vault);
+    if (!years.includes(uiState.selectedYear)) {
+      uiState.selectedYear = years[0];
     }
-    // If current default month has no spending yet, auto-pick the latest month that has spending
-    const hasSpend = (mk) => {
-      const cats = vault.months && vault.months[mk] && vault.months[mk].categories;
-      return cats && Object.values(cats).some((v) => Number(v) > 0);
-    };
-    if (!hasSpend(uiState.selectedMonth)) {
-      const latestWithSpend = months.find(hasSpend);
-      if (latestWithSpend) uiState.selectedMonth = latestWithSpend;
+    const selectedYear = uiState.selectedYear;
+    const months = getAvailableMonthsForYear(vault, selectedYear);
+    if (!months.includes(uiState.selectedMonth)) {
+      const hasSpend = (mk) => {
+        const cats = vault.months && vault.months[mk] && vault.months[mk].categories;
+        return cats && Object.values(cats).some((v) => Number(v) > 0);
+      };
+      uiState.selectedMonth = months.find(hasSpend) || months[months.length - 1] || `${selectedYear}-01`;
     }
 
     const isAnnual = uiState.periodMode === 'annual';
-    const selectedYear = uiState.selectedMonth.slice(0, 4);
-    const yearMonthKeys = Object.keys(vault.months || {}).filter((k) => k.startsWith(selectedYear + '-'));
+    const yearMonthKeys = Object.keys(vault.months || {}).filter((k) => k.startsWith(selectedYear + '-')).sort();
     const curMonthObj = (vault.months && vault.months[uiState.selectedMonth]) || { categories: {}, income: 0 };
+
+    const now = new Date();
+    const curYearNum = now.getFullYear();
+    const curMonthNum = now.getMonth() + 1;
+    const curYm = `${curYearNum}-${String(curMonthNum).padStart(2, '0')}`;
+    const selYearNum = Number(selectedYear);
+
+    // Determine how many months have elapsed / been logged in selectedYear (for adaptive pacing & auto fixed debt)
+    let elapsedMonths = 0;
+    if (selYearNum < curYearNum) {
+      elapsedMonths = Math.max(yearMonthKeys.length, selYearNum === 2025 ? yearMonthKeys.length : 12);
+    } else if (selYearNum === curYearNum) {
+      elapsedMonths = Math.max(curMonthNum, yearMonthKeys.length);
+    } else {
+      elapsedMonths = yearMonthKeys.length;
+    }
+    const remainingMonths = Math.max(1, 12 - Math.min(11, elapsedMonths));
+    const autoDebtActive = Boolean(vault.autoDebtMonthly) && selYearNum >= 2027 && (Number(vault.budgets.debt) || 0) > 0;
 
     const cats = window.VaultAI.BUDGET_CATEGORIES;
     let totalBudget = 0;
@@ -141,21 +182,41 @@
       const mTarget = Number(vault.budgets[c.id]) || 0;
       const target = isAnnual ? mTarget * 12 : mTarget;
       let actual = 0;
+      let isAutoFixed = false;
+
       if (isAnnual) {
         for (const mk of yearMonthKeys) {
           const mCats = (vault.months[mk] && vault.months[mk].categories) || {};
           actual += Number(mCats[c.id]) || 0;
         }
+        if (c.id === 'debt' && autoDebtActive && elapsedMonths > 0) {
+          // Count fixed monthly debt for each elapsed month that doesn't already have a manual/uploaded debt entry
+          let extraMonths = 0;
+          for (let m = 1; m <= elapsedMonths; m++) {
+            const mk = `${selectedYear}-${String(m).padStart(2, '0')}`;
+            const loggedDebt = Number(vault.months[mk] && vault.months[mk].categories && vault.months[mk].categories.debt) || 0;
+            if (loggedDebt <= 0) extraMonths++;
+          }
+          if (extraMonths > 0) {
+            actual += extraMonths * mTarget;
+            isAutoFixed = true;
+          }
+        }
       } else {
         actual = Number((curMonthObj.categories && curMonthObj.categories[c.id]) || 0);
+        if (c.id === 'debt' && autoDebtActive && actual <= 0 && uiState.selectedMonth <= curYm) {
+          actual = mTarget;
+          isAutoFixed = true;
+        }
       }
+
       totalBudget += target;
       totalActual += actual;
       const diff = target - actual;
       const pct = target > 0 ? Math.min(100, Math.round((actual / target) * 100)) : (actual > 0 ? 100 : 0);
       const isOver = target > 0 && actual > target;
       const topItems = getTopItemsForCategory(vault, isAnnual, uiState.selectedMonth, selectedYear, yearMonthKeys, c.id);
-      return { cat: c, target, mTarget, actual, diff, pct, isOver, sharePct: 0, topItems };
+      return { cat: c, target, mTarget, actual, diff, pct, isOver, isAutoFixed, sharePct: 0, topItems };
     });
 
     for (const r of rows) {
@@ -164,21 +225,30 @@
 
     const monthlyIncome = Number(curMonthObj.income) || Number(vault.monthlyIncome) || 0;
     const periodIncome = isAnnual ? monthlyIncome * 12 : monthlyIncome;
+    const remainingBudget = totalBudget - totalActual;
+    const adaptiveMonthlyAllowance = isAnnual ? Math.round(Math.max(0, remainingBudget) / remainingMonths) : Math.max(0, remainingBudget);
+    const projectedAnnualSavings = periodIncome > 0 ? periodIncome - Math.max(totalBudget, totalActual) : 0;
     const netSavings = periodIncome > 0 ? periodIncome - totalActual : 0;
-    const savingsRate = periodIncome > 0 ? Math.round((netSavings / periodIncome) * 100) : null;
+    const savingsRate = periodIncome > 0 ? Math.round((projectedAnnualSavings / periodIncome) * 100) : null;
     const periodLabel = isAnnual ? `${selectedYear}년` : uiState.selectedMonth;
 
     return {
+      years,
       months,
       isAnnual,
       selectedYear,
       yearMonthKeys,
+      elapsedMonths,
+      remainingMonths,
       rows,
       totalBudget,
       totalActual,
+      remainingBudget,
+      adaptiveMonthlyAllowance,
       monthlyIncome,
       periodIncome,
       netSavings,
+      projectedAnnualSavings,
       savingsRate,
       periodLabel
     };
@@ -339,8 +409,26 @@
 
   function renderBudgetSubTab(vault, isEn) {
     const ctx = computeBudgetPeriodContext(vault);
-    const { months, isAnnual, selectedYear, yearMonthKeys, rows, totalBudget, totalActual, periodIncome, netSavings, savingsRate } = ctx;
+    const {
+      years,
+      months,
+      isAnnual,
+      selectedYear,
+      yearMonthKeys,
+      elapsedMonths,
+      remainingMonths,
+      rows,
+      totalBudget,
+      totalActual,
+      remainingBudget,
+      adaptiveMonthlyAllowance,
+      periodIncome,
+      netSavings,
+      projectedAnnualSavings,
+      savingsRate
+    } = ctx;
     const analysis = vault.budgetAnalysis;
+    const usedPct = totalBudget > 0 ? Math.round((totalActual / totalBudget) * 100) : 0;
 
     return `
       ${renderUploadCard(
@@ -354,21 +442,24 @@
       <section class="block">
         <div class="vault-kpi-3">
           <div class="joy-kpi-card">
-            <div class="joy-kpi-label">${isAnnual ? (isEn ? 'Est. Annual Net Income' : '연 실수령 (추정)') : (isEn ? 'Monthly Net Income' : '월 실수령 수입')}</div>
-            <div class="joy-kpi-value">${periodIncome > 0 ? fmtUsd(periodIncome) : '—'}</div>
-            <div class="joy-kpi-sub">
-              <button type="button" id="vault-edit-income" class="joy-text-btn">${isEn ? 'Set monthly income' : '월 수입 직접 입력'}</button>
-            </div>
-          </div>
-          <div class="joy-kpi-card">
-            <div class="joy-kpi-label">${isAnnual ? `${selectedYear}${isEn ? ' YTD Spend' : '년 누적 지출'}` : `${uiState.selectedMonth} ${isEn ? 'Spend' : '총 지출'}`}</div>
-            <div class="joy-kpi-value">${fmtUsd(totalActual)}</div>
-            <div class="joy-kpi-sub">${isEn ? 'Budget' : '예산'} ${fmtUsd(totalBudget)}</div>
+            <div class="joy-kpi-label">${isAnnual ? `${selectedYear}${isEn ? ' Spent / Budget' : '년 사용 / 연 예산'}` : `${uiState.selectedMonth} ${isEn ? 'Spent' : '월 지출'}`}</div>
+            <div class="joy-kpi-value">${fmtUsd(totalActual)} <span class="joy-td-muted" style="font-size:13px;font-weight:500">/ ${fmtUsd(totalBudget)}</span></div>
+            <div class="joy-kpi-sub">${usedPct}% ${isEn ? 'used' : '소진'} · ${isEn ? 'Left' : '잔여'} <strong class="${remainingBudget < 0 ? 'vault-over' : 'vault-ok'}">${fmtUsd(remainingBudget)}</strong></div>
           </div>
           <div class="joy-kpi-card joy-kpi-primary">
-            <div class="joy-kpi-label">${isAnnual ? (isEn ? 'Est. Annual Margin' : '연 저축 여력') : (isEn ? 'Monthly Net Savings' : '월 순저축')}</div>
-            <div class="joy-kpi-value">${periodIncome > 0 ? fmtUsd(netSavings) : '—'}</div>
-            <div class="joy-kpi-sub">${savingsRate !== null ? `${isEn ? 'Savings rate' : '저축률'} ${savingsRate}%` : (isEn ? 'Set income to track' : '수입 입력 시 저축률 계산')}</div>
+            <div class="joy-kpi-label">${isAnnual ? (isEn ? 'Adaptive Monthly Pace' : '남은 기간 월 가용 예산') : (isEn ? 'Monthly Net Savings' : '월 순저축')}</div>
+            <div class="joy-kpi-value">${isAnnual ? `${fmtUsd(adaptiveMonthlyAllowance)}/mo` : (periodIncome > 0 ? fmtUsd(netSavings) : '—')}</div>
+            <div class="joy-kpi-sub">${isAnnual
+              ? (isEn ? `Across ${remainingMonths} mo left (${elapsedMonths} mo elapsed)` : `남은 ${remainingMonths}개월 기준 (${elapsedMonths}개월 경과 · 유동 조절)`)
+              : (periodIncome > 0 ? `${isEn ? 'Income' : '수입'} ${fmtUsd(periodIncome)}` : (isEn ? 'Set income to track' : '수입 입력 시 계산'))}</div>
+          </div>
+          <div class="joy-kpi-card">
+            <div class="joy-kpi-label">${isAnnual ? (isEn ? 'Target Annual Savings' : '연 목표 현금저축') : (isEn ? 'Monthly Net Income' : '월 실수령 수입')}</div>
+            <div class="joy-kpi-value">${periodIncome > 0 ? fmtUsd(isAnnual ? projectedAnnualSavings : periodIncome) : '—'}</div>
+            <div class="joy-kpi-sub">
+              ${isAnnual && savingsRate !== null ? `${isEn ? 'Est. rate' : '저축률'} ${savingsRate}% · ` : ''}
+              <button type="button" id="vault-edit-income" class="joy-text-btn">${isEn ? 'Set income' : '월 수입 수정'}</button>
+            </div>
           </div>
         </div>
       </section>
@@ -377,15 +468,20 @@
       <section class="block">
         <div class="vault-toolbar">
           <div class="vault-toolbar-left">
-            <div class="lang-toggle" role="group">
-              <button type="button" class="lang-btn ${!isAnnual ? 'active' : ''}" data-vault-period="monthly">${isEn ? 'Monthly' : '월간'}</button>
+            <div class="lang-toggle" role="group" aria-label="Year">
+              ${years.map((y) => `
+                <button type="button" class="lang-btn ${y === selectedYear ? 'active' : ''}" data-vault-year="${escapeHtml(y)}">${escapeHtml(y)}</button>
+              `).join('')}
+            </div>
+            <div class="lang-toggle" role="group" aria-label="Period">
               <button type="button" class="lang-btn ${isAnnual ? 'active' : ''}" data-vault-period="annual">${isEn ? 'Annual' : '연간'}</button>
+              <button type="button" class="lang-btn ${!isAnnual ? 'active' : ''}" data-vault-period="monthly">${isEn ? 'Monthly' : '월간'}</button>
             </div>
             ${!isAnnual ? `
               <select id="vault-month-select" class="vault-select">
                 ${months.map((m) => `<option value="${escapeHtml(m)}" ${m === uiState.selectedMonth ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
               </select>
-            ` : `<span class="joy-tag">${escapeHtml(selectedYear)} (${yearMonthKeys.length}${isEn ? ' mo logged' : '개월 기록'})</span>`}
+            ` : `<span class="joy-tag">${yearMonthKeys.length}${isEn ? ' mo uploaded' : '개월 업로드'}</span>`}
           </div>
           <div class="vault-toolbar-right">
             <button type="button" id="vault-toggle-budgets" class="action-btn ${uiState.editingBudgets ? 'is-active' : ''}">
@@ -405,7 +501,7 @@
           <form id="vault-grid-form" class="joy-card" style="margin-top:10px">
             <div class="joy-focus-title" style="margin-bottom:10px">
               ${uiState.editingBudgets
-                ? (isEn ? 'Monthly Budget Allocation (USD)' : '카테고리별 월 예산 할당 ($)')
+                ? (isEn ? 'Monthly Budget Allocation (USD, ×12 = Annual Target)' : '항목별 월 기준 예산 ($, ×12 = 연 예산)')
                 : `${uiState.selectedMonth} ${isEn ? 'Actual Spending (USD)' : '월 실제 지출 입력 ($)'}`}
             </div>
             <div class="vault-edit-grid">
@@ -423,6 +519,12 @@
                 </div>
               `).join('')}
             </div>
+            ${uiState.editingBudgets ? `
+              <label class="joy-check-label" style="margin-top:10px;display:inline-flex">
+                <input type="checkbox" id="vault-auto-debt" ${vault.autoDebtMonthly ? 'checked' : ''} />
+                <span>${isEn ? 'Auto-count monthly Debt Repayment from 2027+ (fixed overseas/auto payment)' : '2027년부터 매달 부채 상환 예산 자동 고정 반영 (해외 계좌 자동 상환용)'}</span>
+              </label>
+            ` : ''}
             <div class="joy-form-actions">
               <button type="submit" class="joy-primary-btn">${isEn ? 'Save' : '저장'}</button>
             </div>
@@ -433,10 +535,10 @@
               <thead>
                 <tr>
                   <th>${isEn ? 'Category' : '항목'}</th>
-                  <th>${isEn ? 'Budget' : '예산'}</th>
-                  <th>${isEn ? 'Spent' : '지출'}</th>
+                  <th>${isAnnual ? (isEn ? 'Annual Budget' : '연 예산') : (isEn ? 'Budget' : '예산')}</th>
+                  <th>${isAnnual ? (isEn ? 'YTD Spent' : '누적 사용') : (isEn ? 'Spent' : '지출')}</th>
                   <th>${isEn ? 'Left' : '잔여'}</th>
-                  <th style="width:90px">${isEn ? 'Ratio' : '비율'}</th>
+                  <th style="width:90px">${isEn ? 'Used' : '소진율'}</th>
                 </tr>
               </thead>
               <tbody>
@@ -445,7 +547,7 @@
                   return `
                   <tr class="vault-cat-row ${isSel ? 'is-selected' : ''}" data-select-vcat="${r.cat.id}">
                     <td>
-                      <span class="vault-dot" style="background:${r.cat.color || '#225446'};margin-right:6px"></span><strong>${escapeHtml(getCategoryLabel(r.cat, isEn))}</strong>
+                      <span class="vault-dot" style="background:${r.cat.color || '#225446'};margin-right:6px"></span><strong>${escapeHtml(getCategoryLabel(r.cat, isEn))}</strong>${r.isAutoFixed ? ` <span class="joy-tag">${isEn ? 'Auto' : '자동고정'}</span>` : ''}
                     </td>
                     <td>${fmtUsd(r.target)}</td>
                     <td>${fmtUsd(r.actual)}${r.actual > 0 ? ` <span class="joy-td-muted">(${r.sharePct}%)</span>` : ''}</td>
@@ -1085,6 +1187,9 @@
       vault.budgets = nextBud;
       vault.budgetsUpdatedAt = now;
     }
+    if (typeof snap.autoDebtMonthly === 'boolean') {
+      vault.autoDebtMonthly = snap.autoDebtMonthly;
+    }
 
     if (snap.months && typeof snap.months === 'object') {
       const mKeys = Object.keys(snap.months).filter((k) => /^\d{4}-\d{2}$/.test(k)).sort();
@@ -1213,6 +1318,7 @@
     }
     if (monthKeys.length > 0) {
       uiState.selectedMonth = monthKeys[monthKeys.length - 1];
+      uiState.selectedYear = uiState.selectedMonth.slice(0, 4);
     } else if (parsed.monthlyNetIncome > 0) {
       const mKey = parsed.month;
       const existing = (vault.months && vault.months[mKey]) || { month: mKey, income: 0, categories: {}, updatedAt: now };
@@ -1426,7 +1532,16 @@
       });
     }
 
-    // Period mode & month selector
+    // Year switcher, period mode & month selector
+    container.querySelectorAll('[data-vault-year]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        uiState.selectedYear = btn.dataset.vaultYear;
+        uiState.selectedCategory = '';
+        uiState.editingActuals = false;
+        rerender();
+      });
+    });
+
     container.querySelectorAll('[data-vault-period]').forEach((btn) => {
       btn.addEventListener('click', () => {
         uiState.periodMode = btn.dataset.vaultPeriod;
@@ -1488,6 +1603,8 @@
         });
         if (uiState.editingBudgets) {
           vault.budgets = { ...vault.budgets, ...vals };
+          const autoDebtCb = gridForm.querySelector('#vault-auto-debt');
+          if (autoDebtCb) vault.autoDebtMonthly = autoDebtCb.checked;
           vault.budgetsUpdatedAt = now;
           uiState.editingBudgets = false;
         } else if (uiState.editingActuals) {

@@ -466,7 +466,7 @@
 
 Rules:
 1. Identify \`docType\`: "payroll", "spending", "accounts", or "mixed".
-2. NEVER count internal transfers, credit card autopay payments, or investment transfers as spending! Only count real consumption expenses.
+2. NEVER count internal transfers between own/spouse accounts, credit card autopay payments, or brokerage/investment transfers (401k, IRA, brokerage accounts) as spending. DO count external transfers to third parties (Zelle/Venmo to merchants, food/catering, babysitters, friends, or international remittances/wires to outside accounts) as real spending (map clearly identifiable ones to groceries/childcare_edu/debt, otherwise "other").
 3. Map spending transactions (in USD, rounded integers) into these exact 10 categories:
    - "groceries": supermarkets, grocery stores, wholesale clubs food
    - "dining": restaurants, cafes, takeout, delivery

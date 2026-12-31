@@ -98,6 +98,7 @@
         other: 300
       },
       budgetsUpdatedAt: '',
+      autoDebtMonthly: false,
       months: {}, // 'YYYY-MM': { month, income, categories: {...}, topItems: { catId: [{name, amount}] }, updatedAt }
       yearlyTopItems: {}, // 'YYYY': { updatedAt, items: { catId: [{name, amount}] } }
       budgetAnalysis: null, // { generatedAt, periodLabel, modelUsed, verdict, keep: [], trim: [], taxTips: [] }
@@ -152,6 +153,7 @@
     const rBudTs = new Date(rv.budgetsUpdatedAt || 0).getTime();
     const budgets = lBudTs >= rBudTs ? { ...def.budgets, ...(lv.budgets || {}) } : { ...def.budgets, ...(rv.budgets || {}) };
     const budgetsUpdatedAt = lBudTs >= rBudTs ? lv.budgetsUpdatedAt : rv.budgetsUpdatedAt;
+    const autoDebtMonthly = lBudTs >= rBudTs ? Boolean(lv.autoDebtMonthly) : Boolean(rv.autoDebtMonthly);
 
     // Merge months by YYYY-MM (prefer newer updatedAt)
     const months = {};
@@ -251,6 +253,7 @@
       monthlyIncomeUpdatedAt,
       budgets,
       budgetsUpdatedAt,
+      autoDebtMonthly,
       months,
       yearlyTopItems,
       budgetAnalysis,
